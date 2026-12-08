@@ -834,6 +834,61 @@ body {
   color: var(--ink-60);
 }
 
+/* Latency / Ping Badges */
+.ping-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  max-width: 240px;
+}
+
+.ping-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-steel);
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.ping-name {
+  color: var(--ink-60);
+  font-size: 10px;
+  letter-spacing: 0.03em;
+}
+
+.ping-val {
+  font-weight: 600;
+  color: var(--ink-100);
+}
+
+.ping-val.is-good {
+  color: var(--cyan);
+}
+
+.ping-val.is-warn {
+  color: var(--orange);
+}
+
+.ping-val.is-crit {
+  color: var(--crimson);
+}
+
+.ping-loss {
+  margin-left: 3px;
+  font-size: 10px;
+  color: var(--crimson);
+}
+
+.ping-more {
+  font-size: 10px;
+  color: var(--ink-60);
+  padding: 0 3px;
+}
+
 /* Empty State */
 .empty-state {
   padding: 32px 24px;
@@ -1033,8 +1088,10 @@ body {
 
 .chart-legend {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  justify-content: flex-end;
+  gap: 8px 12px;
   font-size: 11px;
   color: var(--ink-60);
 }
@@ -1062,6 +1119,30 @@ body {
 
 .swatch-tx {
   background: var(--rhodes-blue);
+}
+
+.swatch-ping-0 {
+  background: var(--cyan);
+}
+
+.swatch-ping-1 {
+  background: var(--orange);
+}
+
+.swatch-ping-2 {
+  background: var(--amber);
+}
+
+.swatch-ping-3 {
+  background: var(--rhodes-blue);
+}
+
+.swatch-ping-4 {
+  background: #4ade80;
+}
+
+.swatch-ping-5 {
+  background: #c084fc;
 }
 
 .chart-svg {

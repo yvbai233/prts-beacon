@@ -29,6 +29,14 @@ pub struct TcpMetrics {
     pub inuse: u64,
 }
 
+#[derive(Clone)]
+pub struct PingMetric {
+    pub name: String,
+    pub target: String,
+    pub rtt_ms: Option<f64>,
+    pub loss: f64,
+}
+
 pub struct MetricsPayload<'a> {
     pub id: &'a str,
     pub name: &'a str,
@@ -42,6 +50,7 @@ pub struct MetricsPayload<'a> {
     pub disk: DiskMetrics,
     pub net: NetMetrics,
     pub tcp: TcpMetrics,
+    pub pings: &'a [PingMetric],
 }
 
 fn push_escaped_str(buf: &mut String, s: &str) {
@@ -111,5 +120,32 @@ pub fn serialize_payload(p: &MetricsPayload<'_>, buf: &mut String) {
         p.net.rx_rate, p.net.tx_rate, p.net.rx_total, p.net.tx_total
     );
 
-    let _ = write!(buf, ",\"tcp\":{{\"inuse\":{}}}}}", p.tcp.inuse);
+    let _ = write!(buf, ",\"tcp\":{{\"inuse\":{}}}", p.tcp.inuse);
+
+    if !p.pings.is_empty() {
+        buf.push_str(",\"pings\":[");
+        for (idx, item) in p.pings.iter().enumerate() {
+            if idx > 0 {
+                buf.push(',');
+            }
+            buf.push_str("{\"name\":");
+            push_escaped_str(buf, &item.name);
+            buf.push_str(",\"target\":");
+            push_escaped_str(buf, &item.target);
+            buf.push_str(",\"rtt_ms\":");
+            match item.rtt_ms {
+                Some(ms) if ms.is_finite() && ms >= 0.0 => push_f64_2(buf, ms),
+                _ => buf.push_str("null"),
+            }
+            let loss = if item.loss.is_finite() {
+                item.loss.clamp(0.0, 100.0)
+            } else {
+                0.0
+            };
+            let _ = write!(buf, ",\"loss\":{loss:.1}}}");
+        }
+        buf.push(']');
+    }
+
+    buf.push('}');
 }

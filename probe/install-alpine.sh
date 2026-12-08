@@ -8,6 +8,8 @@ NODE_ID="${NODE_ID:-$(hostname)}"
 NODE_NAME="${NODE_NAME:-$NODE_ID}"
 NODE_GROUP="${NODE_GROUP:-default}"
 REPORT_INTERVAL_SECS="${REPORT_INTERVAL_SECS:-5}"
+PING_TARGETS="${PING_TARGETS:-}"
+PING_TIMEOUT_MS="${PING_TIMEOUT_MS:-}"
 BIN_DEST="${BIN_DEST:-/usr/local/bin/pulse-probe}"
 
 ARCH=$(uname -m)
@@ -62,6 +64,8 @@ NODE_NAME="${NODE_NAME}"
 NODE_GROUP="${NODE_GROUP}"
 REPORT_INTERVAL_SECS="${REPORT_INTERVAL_SECS}"
 EOF
+  [ -n "${PING_TARGETS}" ] && printf 'PING_TARGETS="%s"\n' "${PING_TARGETS}" >> /etc/conf.d/pulse-probe
+  [ -n "${PING_TIMEOUT_MS}" ] && printf 'PING_TIMEOUT_MS="%s"\n' "${PING_TIMEOUT_MS}" >> /etc/conf.d/pulse-probe
   chmod 600 /etc/conf.d/pulse-probe
 
   cat > /etc/init.d/pulse-probe <<'EOF'
@@ -94,7 +98,7 @@ EOF
 fi
 
 # Minimal Alpine / Podman container without OpenRC init: start in background or foreground.
-export PANEL_URL INGEST_TOKEN NODE_ID NODE_NAME NODE_GROUP REPORT_INTERVAL_SECS
+export PANEL_URL INGEST_TOKEN NODE_ID NODE_NAME NODE_GROUP REPORT_INTERVAL_SECS PING_TARGETS PING_TIMEOUT_MS
 if [ "${FOREGROUND:-0}" = "1" ]; then
   exec "${BIN_DEST}"
 fi

@@ -109,3 +109,79 @@ test("validateProbePayload rejects invalid id, missing blocks, NaN/negative, and
   delete missingNet.net;
   assert.equal(validateProbePayload(missingNet), null);
 });
+
+test("validateProbePayload handles optional pings with timeouts, deduplication, and 6-target cap", () => {
+  const withoutPings = validateProbePayload(makeValidPayload());
+  assert.ok(withoutPings);
+  assert.equal(withoutPings.pings, undefined);
+
+  const emptyPings = validateProbePayload(makeValidPayload({ pings: [] }));
+  assert.ok(emptyPings);
+  assert.equal(emptyPings.pings, undefined);
+
+  const withPings = validateProbePayload(
+    makeValidPayload({
+      pings: [
+        { name: "CF", target: "1.1.1.1:443", rtt_ms: 12.345, loss: 0 },
+        { name: "CF", target: "1.1.1.1:80", rtt_ms: 99, loss: 5 },
+        { name: "AliDNS", target: "223.5.5.5:443", rtt_ms: null, loss: 25.04 },
+        { name: "T3", target: "t3:443", rtt_ms: 30, loss: 0 },
+        { name: "T4", target: "t4:443", rtt_ms: 40, loss: 0 },
+        { name: "T5", target: "t5:443", rtt_ms: 50, loss: 0 },
+        { name: "T6", target: "t6:443", rtt_ms: 60, loss: 0 },
+        { name: "T7", target: "t7:443", rtt_ms: 70, loss: 0 },
+      ],
+    })
+  );
+  assert.ok(withPings);
+  assert.ok(Array.isArray(withPings.pings));
+  assert.equal(withPings.pings.length, 6);
+  assert.deepEqual(withPings.pings[0], {
+    name: "CF",
+    target: "1.1.1.1:443",
+    rtt_ms: 12.35,
+    loss: 0,
+  });
+  assert.deepEqual(withPings.pings[1], {
+    name: "AliDNS",
+    target: "223.5.5.5:443",
+    rtt_ms: null,
+    loss: 25,
+  });
+  assert.equal(withPings.pings[5].name, "T6");
+});
+
+test("validateProbePayload rejects malformed pings entries", () => {
+  assert.equal(validateProbePayload(makeValidPayload({ pings: "not-an-array" })), null);
+  assert.equal(
+    validateProbePayload(
+      makeValidPayload({ pings: [{ name: "  ", target: "1.1.1.1:443", rtt_ms: 10, loss: 0 }] })
+    ),
+    null
+  );
+  assert.equal(
+    validateProbePayload(
+      makeValidPayload({ pings: [{ name: "CF", target: "1.1.1.1:443", rtt_ms: -1, loss: 0 }] })
+    ),
+    null
+  );
+  assert.equal(
+    validateProbePayload(
+      makeValidPayload({ pings: [{ name: "CF", target: "1.1.1.1:443", rtt_ms: 30001, loss: 0 }] })
+    ),
+    null
+  );
+  assert.equal(
+    validateProbePayload(
+      makeValidPayload({ pings: [{ name: "CF", target: "1.1.1.1:443", rtt_ms: 10, loss: 101 }] })
+    ),
+    null
+  );
+  const tooMany = Array.from({ length: 17 }, (_, i) => ({
+    name: `T${i}`,
+    target: `10.0.0.${i}:443`,
+    rtt_ms: 10,
+    loss: 0,
+  }));
+  assert.equal(validateProbePayload(makeValidPayload({ pings: tooMany })), null);
+});

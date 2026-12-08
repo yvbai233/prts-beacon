@@ -3,6 +3,7 @@ import {
   type Env,
   type HistoryPoint,
   type NodeState,
+  type PingMetric,
   type ServerMessage,
   isValidNodeId,
   validateProbePayload,
@@ -64,6 +65,34 @@ async function readJsonBounded(request: Request, maxBytes: number): Promise<unkn
   return JSON.parse(text);
 }
 
+function parsePointPings(raw: unknown): Record<string, number | null> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, number | null> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw)) {
+    const name = k.trim().slice(0, 24);
+    if (!name) continue;
+    if (v === null) {
+      out[name] = null;
+      count++;
+    } else if (typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 30000) {
+      out[name] = Number(v.toFixed(2));
+      count++;
+    }
+    if (count >= 6) break;
+  }
+  return count > 0 ? out : undefined;
+}
+
+function buildPingsMap(pings?: PingMetric[]): Record<string, number | null> | undefined {
+  if (!pings || pings.length === 0) return undefined;
+  const out: Record<string, number | null> = {};
+  for (const p of pings.slice(0, 6)) {
+    out[p.name] = p.rtt_ms;
+  }
+  return out;
+}
+
 function parseHistoryJson(raw: string | undefined): HistoryPoint[] {
   if (!raw || raw === "[]") return [];
   try {
@@ -80,13 +109,18 @@ function parseHistoryJson(raw: string | undefined): HistoryPoint[] {
         typeof pt.rx_rate === "number" &&
         typeof pt.tx_rate === "number"
       ) {
-        valid.push({
+        const point: HistoryPoint = {
           ts: pt.ts,
           cpu: pt.cpu,
           mem_pct: pt.mem_pct,
           rx_rate: pt.rx_rate,
           tx_rate: pt.tx_rate,
-        });
+        };
+        const ptPings = parsePointPings((pt as { pings?: unknown }).pings);
+        if (ptPings) {
+          point.pings = ptPings;
+        }
+        valid.push(point);
       }
     }
     return valid.slice(-MAX_HISTORY_POINTS);
@@ -226,12 +260,14 @@ export class MonitorHub extends DurableObject<Env> {
         ? Number(((node.mem.used / node.mem.total) * 100).toFixed(2))
         : 0;
 
+    const pointPings = buildPingsMap(node.pings);
     const point: HistoryPoint = {
       ts: now,
       cpu: node.cpu.usage,
       mem_pct: memPct,
       rx_rate: node.net.rx_rate,
       tx_rate: node.net.tx_rate,
+      ...(pointPings ? { pings: pointPings } : {}),
     };
 
     series.push(point);
@@ -346,6 +382,7 @@ export class MonitorHub extends DurableObject<Env> {
               parsed.mem.total > 0
                 ? Number(((parsed.mem.used / parsed.mem.total) * 100).toFixed(2))
                 : 0;
+            const fallbackPings = buildPingsMap(parsed.pings);
             series = [
               {
                 ts: row.last_seen,
@@ -353,6 +390,7 @@ export class MonitorHub extends DurableObject<Env> {
                 mem_pct: memPct,
                 rx_rate: parsed.net.rx_rate,
                 tx_rate: parsed.net.tx_rate,
+                ...(fallbackPings ? { pings: fallbackPings } : {}),
               },
             ];
           }

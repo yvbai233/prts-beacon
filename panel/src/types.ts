@@ -36,6 +36,13 @@ export interface TcpMetrics {
   inuse: number;
 }
 
+export interface PingMetric {
+  name: string;
+  target: string;
+  rtt_ms: number | null;
+  loss: number;
+}
+
 export interface ProbePayload {
   id: string;
   name: string;
@@ -49,6 +56,7 @@ export interface ProbePayload {
   disk: DiskMetrics;
   net: NetMetrics;
   tcp: TcpMetrics;
+  pings?: PingMetric[];
 }
 
 export interface NodeState extends ProbePayload {
@@ -61,6 +69,7 @@ export interface HistoryPoint {
   mem_pct: number;
   rx_rate: number;
   tx_rate: number;
+  pings?: Record<string, number | null>;
 }
 
 export type ServerMessage =
@@ -192,6 +201,64 @@ export function validateProbePayload(raw: unknown): ProbePayload | null {
     tcpInuse = Math.floor(raw.tcp.inuse);
   }
 
+  let pings: PingMetric[] | undefined;
+  if (raw.pings !== undefined) {
+    if (!Array.isArray(raw.pings) || raw.pings.length > 16) {
+      return null;
+    }
+    const seenNames = new Set<string>();
+    const validated: PingMetric[] = [];
+    for (const item of raw.pings) {
+      if (!isRecord(item)) return null;
+      const pingName = clampStr(item.name, "", 24);
+      if (!pingName) return null;
+      const target = clampStr(item.target, pingName, 64);
+
+      let rttMs: number | null;
+      if (item.rtt_ms === null) {
+        rttMs = null;
+      } else if (
+        typeof item.rtt_ms === "number" &&
+        Number.isFinite(item.rtt_ms) &&
+        item.rtt_ms >= 0 &&
+        item.rtt_ms <= 30000
+      ) {
+        rttMs = Number(item.rtt_ms.toFixed(2));
+      } else {
+        return null;
+      }
+
+      let loss = 0;
+      if (item.loss !== undefined) {
+        if (
+          typeof item.loss !== "number" ||
+          !Number.isFinite(item.loss) ||
+          item.loss < 0 ||
+          item.loss > 100
+        ) {
+          return null;
+        }
+        loss = Number(item.loss.toFixed(1));
+      }
+
+      if (seenNames.has(pingName)) {
+        continue;
+      }
+      seenNames.add(pingName);
+      if (validated.length < 6) {
+        validated.push({
+          name: pingName,
+          target,
+          rtt_ms: rttMs,
+          loss,
+        });
+      }
+    }
+    if (validated.length > 0) {
+      pings = validated;
+    }
+  }
+
   const clampedUsage = Math.min(100, Math.max(0, Number(cpu.usage.toFixed(2))));
   const clampedCores = Math.min(4096, Math.max(1, Math.floor(cpu.cores)));
 
@@ -238,5 +305,6 @@ export function validateProbePayload(raw: unknown): ProbePayload | null {
     tcp: {
       inuse: tcpInuse,
     },
+    ...(pings ? { pings } : {}),
   };
 }

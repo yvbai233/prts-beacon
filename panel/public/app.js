@@ -4,6 +4,14 @@
   const OFFLINE_THRESHOLD_MS = 20000;
   const MAX_HISTORY = 60;
   const HEARTBEAT_MS = 25000;
+  const PING_COLORS = [
+    "var(--cyan)",
+    "var(--orange)",
+    "var(--amber)",
+    "var(--rhodes-blue)",
+    "#4ade80",
+    "#c084fc",
+  ];
 
   const state = {
     nodes: new Map(),
@@ -57,6 +65,8 @@
     removeCancel: document.getElementById("remove-cancel"),
     chartCompute: document.getElementById("chart-compute"),
     chartNetwork: document.getElementById("chart-network"),
+    chartPing: document.getElementById("chart-ping"),
+    chartPingLegend: document.getElementById("chart-ping-legend"),
     inspSpecs: document.getElementById("insp-specs"),
   };
 
@@ -117,6 +127,44 @@
     if (pct >= 90) return "crit";
     if (pct >= 75) return "warn";
     return defaultClass;
+  }
+
+  function pingLevelClass(rttMs, loss) {
+    if (rttMs === null || rttMs === undefined || !Number.isFinite(rttMs) || rttMs >= 200 || (loss || 0) >= 20) {
+      return "is-crit";
+    }
+    if (rttMs >= 80 || (loss || 0) > 0) {
+      return "is-warn";
+    }
+    return "is-good";
+  }
+
+  function formatPingMs(rttMs) {
+    if (rttMs === null || rttMs === undefined || !Number.isFinite(rttMs)) {
+      return "超时";
+    }
+    return rttMs >= 100 ? `${Math.round(rttMs)}ms` : `${rttMs.toFixed(1)}ms`;
+  }
+
+  function buildPingCellHtml(pings) {
+    if (!Array.isArray(pings) || pings.length === 0) {
+      return '<div class="metric-stack"><span class="metric-sub mono">--</span></div>';
+    }
+    const visible = pings.slice(0, 3);
+    const chips = visible
+      .map((p) => {
+        const cls = pingLevelClass(p.rtt_ms, p.loss);
+        const valText = formatPingMs(p.rtt_ms);
+        const lossHtml =
+          p.loss > 0 ? `<span class="ping-loss mono">${p.loss.toFixed(0)}%</span>` : "";
+        const title = `${p.name} (${p.target}) · ${valText} · 丢包 ${p.loss.toFixed(1)}%`;
+        return `<span class="ping-chip" title="${escapeHtml(title)}"><span class="ping-name">${escapeHtml(
+          p.name
+        )}</span><span class="ping-val mono ${cls}">${escapeHtml(valText)}${lossHtml}</span></span>`;
+      })
+      .join("");
+    const extra = pings.length > 3 ? `<span class="ping-more mono">+${pings.length - 3}</span>` : "";
+    return `<div class="ping-list">${chips}${extra}</div>`;
   }
 
   function updateClock() {
@@ -357,6 +405,7 @@
         <span class="metric-main mono">↓ ${formatRate(node.net.rx_rate)} · ↑ ${formatRate(node.net.tx_rate)}</span>
         <span class="metric-sub mono">总 ↓ ${formatBytes(node.net.rx_total)} / ↑ ${formatBytes(node.net.tx_total)}</span>
       </div>`,
+      buildPingCellHtml(node.pings),
       `<div class="metric-stack">
         <span class="metric-main mono">${node.cpu.load.map((v) => v.toFixed(2)).join(" ")}</span>
         <span class="metric-sub mono">运行 ${formatDuration(node.uptime)}</span>
@@ -367,8 +416,8 @@
   function createNodeRow(id) {
     const tr = document.createElement("tr");
     tr.setAttribute("data-id", id);
-    tr._cellCache = ["", "", "", "", "", ""];
-    for (let i = 0; i < 6; i++) {
+    tr._cellCache = ["", "", "", "", "", "", ""];
+    for (let i = 0; i < 7; i++) {
       tr.appendChild(document.createElement("td"));
     }
     return tr;
@@ -389,7 +438,7 @@
     if (visible.length === 0) {
       state.rowMap.clear();
       els.fleetTbody.innerHTML =
-        '<tr><td colspan="6" class="metric-sub">未匹配到符合当前筛选条件的节点。</td></tr>';
+        '<tr><td colspan="7" class="metric-sub">未匹配到符合当前筛选条件的节点。</td></tr>';
       return;
     }
 
@@ -428,7 +477,7 @@
 
       const cellHtmls = buildNodeCellHtmls(node);
       const cells = tr.children;
-      for (let i = 0; i < 6; i++) {
+      for (let i = 0; i < 7; i++) {
         if (tr._cellCache[i] !== cellHtmls[i]) {
           cells[i].innerHTML = cellHtmls[i];
           tr._cellCache[i] = cellHtmls[i];
@@ -464,7 +513,7 @@
   });
 
   // Tactical hard-angled SVG trend chart (Section 11.2)
-  function renderMultiLineChart(svgEl, series, lines, maxVal, formatLabel) {
+  function renderMultiLineChart(svgEl, series, lines, maxVal, formatLabel, options = {}) {
     const w = 420;
     const h = 140;
     const padL = 8;
@@ -474,6 +523,7 @@
     const innerW = w - padL - padR;
     const innerH = h - padT - padB;
     const baseY = padT + innerH;
+    const drawArea = options.area !== false;
 
     let svg = [0.25, 0.5, 0.75]
       .map((r) => {
@@ -482,54 +532,97 @@
       })
       .join("");
 
-    if (series.length > 0) {
-      svg += `<text x="8" y="12" fill="var(--ink-60)" font-size="10" font-family="var(--font-mono)">MAX // ${escapeHtml(
-        formatLabel(maxVal)
-      )}</text>`;
+    let hasAnyValid = false;
+    const lineSegments = lines.map((line) => {
+      const segments = [];
+      const nullXs = [];
+      let currentSeg = [];
+
+      series.forEach((pt, idx) => {
+        const x =
+          series.length <= 1
+            ? padL + innerW * 0.5
+            : padL + (idx / (series.length - 1)) * innerW;
+        const raw = line.get(pt);
+        if (raw === null || raw === undefined || !Number.isFinite(raw)) {
+          if (raw === null) {
+            nullXs.push(x);
+          }
+          if (currentSeg.length > 0) {
+            segments.push(currentSeg);
+            currentSeg = [];
+          }
+          return;
+        }
+        hasAnyValid = true;
+        const ratio = maxVal > 0 ? Math.min(1, Math.max(0, raw / maxVal)) : 0;
+        const y = padT + innerH * (1 - ratio);
+        currentSeg.push([x, y, idx]);
+      });
+
+      if (currentSeg.length > 0) {
+        segments.push(currentSeg);
+      }
+      return { line, segments, nullXs };
+    });
+
+    const hasAnyTimeout = lineSegments.some((item) => item.nullXs.length > 0);
+    if (!hasAnyValid && !hasAnyTimeout) {
+      if (options.emptyText) {
+        svg += `<text x="${w / 2}" y="${h / 2 + 4}" text-anchor="middle" fill="var(--ink-35)" font-size="11" font-family="var(--font-mono)">${escapeHtml(
+          options.emptyText
+        )}</text>`;
+      }
+      svgEl.innerHTML = svg;
+      return;
     }
 
-    if (series.length >= 2) {
-      lines.forEach((line, lineIdx) => {
-        const coords = series.map((pt, idx) => {
-          const x = padL + (idx / (series.length - 1)) * innerW;
-          const ratio = maxVal > 0 ? Math.min(1, Math.max(0, line.get(pt) / maxVal)) : 0;
-          const y = padT + innerH * (1 - ratio);
-          return [x, y];
-        });
+    svg += `<text x="8" y="12" fill="var(--ink-60)" font-size="10" font-family="var(--font-mono)">MAX // ${escapeHtml(
+      formatLabel(maxVal)
+    )}</text>`;
 
-        const ptsStr = coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+    const markerStep = Math.max(1, Math.floor(series.length / 10));
 
-        // Deep navy area shading under the primary series
-        if (lineIdx === 0) {
-          const firstX = coords[0][0].toFixed(1);
-          const lastX = coords[coords.length - 1][0].toFixed(1);
-          svg += `<polygon fill="var(--deep-navy)" fill-opacity="0.34" points="${firstX},${baseY.toFixed(
-            1
-          )} ${ptsStr} ${lastX},${baseY.toFixed(1)}" />`;
+    lineSegments.forEach(({ line, segments, nullXs }, lineIdx) => {
+      nullXs.forEach((x) => {
+        svg += `<rect x="${(x - 1).toFixed(1)}" y="${(baseY - 3).toFixed(
+          1
+        )}" width="2" height="3" fill="var(--crimson)" />`;
+      });
+
+      let lastCoord = null;
+      segments.forEach((seg) => {
+        if (seg.length >= 2) {
+          const ptsStr = seg.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+          if (lineIdx === 0 && drawArea) {
+            const firstX = seg[0][0].toFixed(1);
+            const lastX = seg[seg.length - 1][0].toFixed(1);
+            svg += `<polygon fill="var(--deep-navy)" fill-opacity="0.34" points="${firstX},${baseY.toFixed(
+              1
+            )} ${ptsStr} ${lastX},${baseY.toFixed(1)}" />`;
+          }
+          svg += `<polyline fill="none" stroke="${line.color}" stroke-width="1.5" stroke-linejoin="miter" points="${ptsStr}" />`;
         }
 
-        // Hard-angled polyline
-        svg += `<polyline fill="none" stroke="${line.color}" stroke-width="1.5" stroke-linejoin="miter" points="${ptsStr}" />`;
-
-        // Vertical dashed reference line from latest point to X-axis
-        const last = coords[coords.length - 1];
-        if (lineIdx === 0) {
-          svg += `<line x1="${last[0].toFixed(1)}" y1="${last[1].toFixed(1)}" x2="${last[0].toFixed(
-            1
-          )}" y2="${baseY.toFixed(1)}" stroke="var(--ink-35)" stroke-width="1" stroke-dasharray="2,2" />`;
-        }
-
-        // Crisp 3x3 square white data markers on sparse vertices + latest point
-        const step = Math.max(1, Math.floor(coords.length / 10));
-        coords.forEach(([x, y], idx) => {
-          if (idx === coords.length - 1 || idx % step === 0) {
+        seg.forEach(([x, y, idx], pos) => {
+          const isEndpoint = pos === 0 || pos === seg.length - 1;
+          if (isEndpoint || idx % markerStep === 0) {
             svg += `<rect x="${(x - 1.5).toFixed(1)}" y="${(y - 1.5).toFixed(
               1
             )}" width="3" height="3" fill="var(--ink-100)" />`;
           }
+          lastCoord = [x, y];
         });
       });
-    }
+
+      if (lineIdx === 0 && lastCoord) {
+        svg += `<line x1="${lastCoord[0].toFixed(1)}" y1="${lastCoord[1].toFixed(
+          1
+        )}" x2="${lastCoord[0].toFixed(1)}" y2="${baseY.toFixed(
+          1
+        )}" stroke="var(--ink-35)" stroke-width="1" stroke-dasharray="2,2" />`;
+      }
+    });
 
     svgEl.innerHTML = svg;
   }
@@ -580,6 +673,73 @@
       (v) => formatRate(v)
     );
 
+    const pingTargets = [];
+    const pingTargetSet = new Set();
+    const latestPingByName = new Map();
+    if (Array.isArray(node.pings)) {
+      for (const p of node.pings) {
+        latestPingByName.set(p.name, p);
+        if (!pingTargetSet.has(p.name) && pingTargets.length < 6) {
+          pingTargetSet.add(p.name);
+          pingTargets.push(p.name);
+        }
+      }
+    }
+    for (let i = series.length - 1; i >= 0 && pingTargets.length < 6; i--) {
+      const ptPings = series[i].pings;
+      if (!ptPings) continue;
+      for (const name of Object.keys(ptPings)) {
+        if (!pingTargetSet.has(name) && pingTargets.length < 6) {
+          pingTargetSet.add(name);
+          pingTargets.push(name);
+        }
+      }
+    }
+
+    if (pingTargets.length === 0) {
+      els.chartPingLegend.innerHTML = '<span class="legend-item">未配置</span>';
+    } else {
+      els.chartPingLegend.innerHTML = pingTargets
+        .map((name, idx) => {
+          const latest = latestPingByName.get(name);
+          const suffix = latest ? ` ${formatPingMs(latest.rtt_ms)}` : "";
+          return `<span class="legend-item"><i class="swatch swatch-ping-${idx % PING_COLORS.length}"></i>${escapeHtml(
+            name
+          )}${escapeHtml(suffix)}</span>`;
+        })
+        .join("");
+    }
+
+    let maxObservedRtt = 0;
+    for (const pt of series) {
+      if (!pt.pings) continue;
+      for (const name of pingTargets) {
+        const val = pt.pings[name];
+        if (typeof val === "number" && Number.isFinite(val) && val > maxObservedRtt) {
+          maxObservedRtt = val;
+        }
+      }
+    }
+    const maxRtt = Math.max(50, Math.ceil((maxObservedRtt * 1.15) / 10) * 10);
+    const pingLines = pingTargets.map((name, idx) => ({
+      color: PING_COLORS[idx % PING_COLORS.length],
+      get: (pt) => {
+        if (!pt.pings || !Object.prototype.hasOwnProperty.call(pt.pings, name)) {
+          return undefined;
+        }
+        return pt.pings[name];
+      },
+    }));
+
+    renderMultiLineChart(
+      els.chartPing,
+      series,
+      pingLines,
+      maxRtt,
+      (v) => `${Math.round(v)} ms`,
+      { area: false, emptyText: "NO_PING_DATA // 探针未上报延迟" }
+    );
+
     const memPct = node.mem.total > 0 ? ((node.mem.used / node.mem.total) * 100).toFixed(1) : "0.0";
     const diskPct = node.disk.total > 0 ? ((node.disk.used / node.disk.total) * 100).toFixed(1) : "0.0";
     const swapText =
@@ -604,6 +764,15 @@
       ["持续运行时长", `${formatDuration(node.uptime)} · ${formatAgo(node.last_seen)}上报`],
       ["节点唯一标识 (ID)", node.id],
     ];
+
+    if (Array.isArray(node.pings) && node.pings.length > 0) {
+      for (const p of node.pings) {
+        specs.push([
+          `延迟 // ${p.name}`,
+          `${formatPingMs(p.rtt_ms)} · 丢包 ${p.loss.toFixed(1)}% · ${p.target}`,
+        ]);
+      }
+    }
 
     els.inspSpecs.innerHTML = specs
       .map(

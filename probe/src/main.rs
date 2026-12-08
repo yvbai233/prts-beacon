@@ -1,5 +1,6 @@
 mod json;
 mod metrics;
+mod ping;
 
 use std::env;
 use std::fs::File;
@@ -77,6 +78,8 @@ struct CliArgs {
     name: Option<String>,
     group: Option<String>,
     interval: Option<u64>,
+    pings: Vec<String>,
+    ping_timeout_ms: Option<u64>,
     once: bool,
     print: bool,
 }
@@ -96,6 +99,8 @@ OPTIONS:
   -n, --name <NAME>        Display name (env: NODE_NAME, default: node ID)
   -g, --group <GROUP>      Group tag (env: NODE_GROUP, default: default)
   -i, --interval <SECS>    Report interval 1..=60s (env: REPORT_INTERVAL_SECS, default: 5)
+  -p, --ping <TARGETS>     TCPing targets LABEL=HOST:PORT,... or 'none' (env: PING_TARGETS)
+      --ping-timeout <MS>  TCPing timeout 200..=5000ms (env: PING_TIMEOUT_MS, default: 1500)
       --once               Send one sample and exit (for debugging)
       --print              Collect and print one JSON payload to stdout without sending
   -V, --version            Print version and exit
@@ -164,6 +169,20 @@ fn parse_cli() -> CliArgs {
                     Ok(secs) => cli.interval = Some(secs),
                     Err(_) => {
                         eprintln!("pulse-probe: invalid interval '{raw}'");
+                        process::exit(2);
+                    }
+                }
+            }
+            "-p" | "--ping" => {
+                cli.pings
+                    .push(inline_val.unwrap_or_else(|| next_val(&mut args, flag)));
+            }
+            "--ping-timeout" => {
+                let raw = inline_val.unwrap_or_else(|| next_val(&mut args, flag));
+                match raw.parse::<u64>() {
+                    Ok(ms) => cli.ping_timeout_ms = Some(ms),
+                    Err(_) => {
+                        eprintln!("pulse-probe: invalid ping timeout '{raw}'");
                         process::exit(2);
                     }
                 }
@@ -261,11 +280,30 @@ fn main() {
         .or_else(|| env_non_empty("NODE_GROUP"))
         .unwrap_or_else(|| "default".to_string());
 
+    let ping_spec = if !cli.pings.is_empty() {
+        cli.pings.join(",")
+    } else {
+        env_non_empty("PING_TARGETS").unwrap_or_else(|| ping::DEFAULT_PING_TARGETS.to_string())
+    };
+    let ping_timeout_ms = cli
+        .ping_timeout_ms
+        .or_else(|| {
+            env_non_empty("PING_TIMEOUT_MS").and_then(|s| s.parse::<u64>().ok())
+        })
+        .unwrap_or(ping::DEFAULT_PING_TIMEOUT_MS)
+        .clamp(200, 5000);
+
     if cli.print {
+        let mut ping_runner = ping::PingRunner::new(&ping_spec, ping_timeout_ms);
         collector.warmup();
-        sleep_interruptible(Duration::from_secs(1));
-        let mut payload_buf = String::with_capacity(512);
-        let payload = collector.collect(&node_id, &node_name, &node_group);
+        let warmup_start = Instant::now();
+        let pings = ping_runner.probe_once();
+        let remaining = Duration::from_secs(1).saturating_sub(warmup_start.elapsed());
+        if !remaining.is_zero() {
+            sleep_interruptible(remaining);
+        }
+        let mut payload_buf = String::with_capacity(1024);
+        let payload = collector.collect(&node_id, &node_name, &node_group, &pings);
         json::serialize_payload(&payload, &mut payload_buf);
         println!("{payload_buf}");
         return;
@@ -304,6 +342,9 @@ fn main() {
     let ingest_url = format!("{panel_url}/api/ingest");
     let auth_header = format!("Bearer {ingest_token}");
 
+    let ping_runner = ping::PingRunner::new(&ping_spec, ping_timeout_ms);
+    let ping_summary = ping_runner.summary();
+
     let agent = ureq::AgentBuilder::new()
         .user_agent(concat!("pulse-probe/", env!("CARGO_PKG_VERSION")))
         .timeout_connect(Duration::from_secs(5))
@@ -312,20 +353,35 @@ fn main() {
         .build();
 
     eprintln!(
-        "pulse-probe started: id={node_id} name={node_name} group={node_group} interval={interval_secs}s target={ingest_url}"
+        "pulse-probe started: id={node_id} name={node_name} group={node_group} interval={interval_secs}s ping={ping_summary} target={ingest_url}"
     );
 
     collector.warmup();
-    sleep_interruptible(Duration::from_secs(1));
+    let warmup_start = Instant::now();
+    let (ping_monitor, once_pings) = if cli.once {
+        let mut runner = ping_runner;
+        (None, runner.probe_once())
+    } else {
+        let (monitor, _) = ping::PingMonitor::start(ping_runner, interval_secs, &RUNNING);
+        (Some(monitor), Vec::new())
+    };
+    let remaining = Duration::from_secs(1).saturating_sub(warmup_start.elapsed());
+    if !remaining.is_zero() {
+        sleep_interruptible(remaining);
+    }
 
-    let mut payload_buf = String::with_capacity(512);
+    let mut payload_buf = String::with_capacity(1024);
     let mut backoff_secs = 0u64;
     let base_interval = Duration::from_secs(interval_secs);
 
     while RUNNING.load(Ordering::Acquire) {
         let tick_start = Instant::now();
         {
-            let payload = collector.collect(&node_id, &node_name, &node_group);
+            let ping_vec = match &ping_monitor {
+                Some(monitor) => monitor.snapshot(),
+                None => once_pings.clone(),
+            };
+            let payload = collector.collect(&node_id, &node_name, &node_group, &ping_vec);
             json::serialize_payload(&payload, &mut payload_buf);
         }
 

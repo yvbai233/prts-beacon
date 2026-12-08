@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::json::{
-    CpuMetrics, DiskMetrics, MemMetrics, MetricsPayload, NetMetrics, TcpMetrics,
+    CpuMetrics, DiskMetrics, MemMetrics, MetricsPayload, NetMetrics, PingMetric, TcpMetrics,
 };
 
 const MAX_PROC_READ_BYTES: u64 = 262_144;
@@ -95,6 +95,7 @@ impl Collector {
         id: &'a str,
         name: &'a str,
         group: &'a str,
+        pings: &'a [PingMetric],
     ) -> MetricsPayload<'a> {
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -122,6 +123,7 @@ impl Collector {
             disk,
             net,
             tcp,
+            pings,
         }
     }
 
