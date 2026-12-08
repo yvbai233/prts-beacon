@@ -24,10 +24,10 @@ jobs:
         working-directory: panel
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: "npm"
@@ -55,7 +55,7 @@ jobs:
             asset: pulse-probe-linux-arm64
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build static musl binary inside Alpine toolchain
         run: |
@@ -81,7 +81,7 @@ jobs:
           ./"${{ matrix.asset }}" --print | python3 -m json.tool
 
       - name: Upload binary artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
@@ -92,7 +92,7 @@ jobs:
     if: github.event_name != 'pull_request'
     steps:
       - name: Download built binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           merge-multiple: true
 
@@ -103,7 +103,7 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Upload combined release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pulse-probe-binaries
           path: |
@@ -112,7 +112,7 @@ jobs:
             SHA256SUMS.txt
 
       - name: Publish to GitHub Releases
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
           name: ${{ github.ref_type == 'tag' && github.ref_name || 'Latest Probe Binaries' }}
