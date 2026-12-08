@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use crate::json::PingMetric;
 
-pub const DEFAULT_PING_TARGETS: &str = "CF=1.1.1.1,AliDNS=223.5.5.5,Google=8.8.8.8";
+pub const DEFAULT_PING_TARGETS: &str =
+    "中国=101.6.15.130,香港=45.125.0.6,日本=150.65.7.130,美国=64.50.233.100,欧洲=145.220.21.40";
 pub const DEFAULT_PING_TIMEOUT_MS: u64 = 2000;
 
 const MAX_PING_TARGETS: usize = 6;

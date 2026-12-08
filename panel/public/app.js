@@ -150,7 +150,7 @@
     if (!Array.isArray(pings) || pings.length === 0) {
       return '<div class="metric-stack"><span class="metric-sub mono">--</span></div>';
     }
-    const visible = pings.slice(0, 3);
+    const visible = pings.slice(0, 6);
     const chips = visible
       .map((p) => {
         const cls = pingLevelClass(p.rtt_ms, p.loss);
@@ -163,7 +163,7 @@
         )}</span><span class="ping-val mono ${cls}">${escapeHtml(valText)}${lossHtml}</span></span>`;
       })
       .join("");
-    const extra = pings.length > 3 ? `<span class="ping-more mono">+${pings.length - 3}</span>` : "";
+    const extra = pings.length > 6 ? `<span class="ping-more mono">+${pings.length - 6}</span>` : "";
     return `<div class="ping-list">${chips}${extra}</div>`;
   }
 
@@ -178,17 +178,17 @@
   updateClock();
   setInterval(updateClock, 1000);
 
-  // Static binary quick-start snippet
+  // One-click deployment quick-start snippet
   function renderPodmanSnippet() {
     const origin = window.location.origin;
+    const scriptUrl =
+      "https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh";
     els.podmanSnippet.textContent = [
-      "chmod +x ./pulse-probe",
-      "./pulse-probe \\",
+      `(command -v curl >/dev/null 2>&1 && curl -fsSL ${scriptUrl} || wget -qO- ${scriptUrl}) | sh -s -- \\`,
       `  --url "${origin}" \\`,
       '  --token "<your-ingest-token>" \\',
-      '  --name "alpine-01" \\',
-      '  --group "default" \\',
-      "  --interval 5",
+      '  --name "node-01" \\',
+      '  --group "default"',
     ].join("\n");
   }
   renderPodmanSnippet();

@@ -12,9 +12,9 @@
 - [系统架构与特性](#系统架构与特性)
 - [第一步：部署面板端（Cloudflare Workers）](#第一步部署面板端cloudflare-workers)
 - [第二步：部署探针端（Linux / Alpine / 容器）](#第二步部署探针端linux--alpine--容器)
-  - [方式 A：下载预编译静态二进制（推荐）](#方式-a下载预编译静态二进制推荐)
-  - [方式 B：Alpine Linux / 容器一键安装脚本](#方式-b-alpine-linux--容器一键安装脚本)
-  - [方式 C：Debian / Ubuntu 配置 systemd 常驻服务](#方式-c-debian--ubuntu-配置-systemd-常驻服务)
+  - [方式 A：通用一键部署脚本（推荐，支持 systemd / OpenRC / 容器）](#方式-a通用一键部署脚本推荐支持-systemd--openrc--容器)
+  - [方式 B：手动下载预编译静态二进制](#方式-b手动下载预编译静态二进制)
+  - [方式 C：使用环境变量与 Alpine 轻量脚本部署](#方式-c使用环境变量与-alpine-轻量脚本部署)
   - [方式 D：自行构建（GitHub Actions 或本地编译）](#方式-d自行构建github-actions-或本地编译)
 - [延迟监控（标准 ICMP Ping）与容器权限说明](#延迟监控标准-icmp-ping与容器权限说明)
 - [完整配置参数速查表](#完整配置参数速查表)
@@ -42,7 +42,7 @@
 
 1. **极致轻量化探针**：不依赖 glibc 与外部动态库，可在精简 Alpine 容器及各类 Linux 发行版直接运行；手写零分配 JSON 序列化器，CPU 与内存开销极低。
 2. **容器配额感知**：当运行在 Podman / Docker 容器中时，自动读取 `/sys/fs/cgroup/memory.max`、`/sys/fs/cgroup/memory.current`、`/sys/fs/cgroup/cpu.max`、`/sys/fs/cgroup/cpu.stat`，真实反映容器分配到的核心与内存限额。
-3. **标准 ICMP `ping` 延迟与丢包监控**：默认并发检测 `CF (1.1.1.1)`、`AliDNS (223.5.5.5)`、`Google (8.8.8.8)`，兼容 Alpine BusyBox `ping` 与 Debian/Ubuntu iputils `ping`；基于独立后台线程运行，单个目标超时不阻塞主遥测上报，最近 20 次探测滑动窗口自动计算丢包率，并在仪表盘以断线高亮展示超时节点。
+3. **标准 ICMP `ping` 延迟与丢包监控**：默认并发检测 **中国 (`101.6.15.130`)、香港 (`45.125.0.6`)、日本 (`150.65.7.130`)、美国 (`64.50.233.100`)、欧洲 (`145.220.21.40`)**，兼容 Alpine BusyBox `ping` 与 Debian/Ubuntu iputils `ping`；基于独立后台线程运行，单个目标超时不阻塞主遥测上报，最近 20 次探测滑动窗口自动计算丢包率，并在仪表盘以断线高亮展示超时节点。
 4. **Cloudflare 免费版额度友好**：
    - Cloudflare Workers 免费版每天提供 `100,000` 次 Worker 请求。
    - 单节点每天上报次数为 `86,400 / 间隔秒数`：
@@ -123,7 +123,46 @@ curl -fsS https://status.example.com/api/health
 
 ## 第二步：部署探针端（Linux / Alpine / 容器）
 
-### 方式 A：下载预编译静态二进制（推荐）
+### 方式 A：通用一键部署脚本（推荐，支持 systemd / OpenRC / 容器）
+
+项目提供 [`probe/install.sh`](probe/install.sh)，以 `root` 权限执行后会自动识别 `x86_64` / `aarch64` 架构、下载最新静态二进制并按宿主机环境自动注册 **systemd**（Debian/Ubuntu/CentOS/Rocky/Alma）、**OpenRC**（Alpine Linux）或后台/前台守护进程（精简容器）：
+
+```sh
+(command -v curl >/dev/null 2>&1 && curl -fsSL https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh || wget -qO- https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh) | sh -s -- \
+  --url "https://status.example.com" \
+  --token "<你的 INGEST_TOKEN>" \
+  --name "node-01" \
+  --group "default"
+```
+
+如需自定义 Ping 目标或上报频率（默认已开启 `中国=101.6.15.130,香港=45.125.0.6,日本=150.65.7.130,美国=64.50.233.100,欧洲=145.220.21.40`）：
+
+```sh
+(command -v curl >/dev/null 2>&1 && curl -fsSL https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh || wget -qO- https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh) | sh -s -- \
+  --url "https://status.example.com" \
+  --token "<你的 INGEST_TOKEN>" \
+  --name "hk-edge-01" \
+  --group "prod" \
+  --interval 5 \
+  --ping "中国=101.6.15.130,香港=45.125.0.6,日本=150.65.7.130"
+```
+
+查看日志与一键卸载：
+
+```sh
+# systemd 系统查看日志：
+journalctl -u pulse-probe -f
+
+# OpenRC / 容器查看日志：
+tail -f /var/log/pulse-probe.log
+
+# 停止服务并卸载探针：
+(command -v curl >/dev/null 2>&1 && curl -fsSL https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh || wget -qO- https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh) | sh -s -- --uninstall
+```
+
+---
+
+### 方式 B：手动下载预编译静态二进制
 
 仓库已通过 GitHub Actions 为 **x86_64 (`amd64`)** 与 **ARM64 (`arm64`)** 自动编译纯静态 `musl` 二进制并发布至 [GitHub Releases (`latest`)](https://github.com/yvbai233/prts-beacon/releases/latest)：
 
@@ -154,7 +193,7 @@ sha256sum /usr/local/bin/pulse-probe
 
 如果输出包含 `cpu`、`mem`、`disk`、`net`、`tcp` 与 `pings` 字段的合法 JSON，说明系统指标与 ICMP `ping` 工作正常。
 
-#### 3. 启动探针上报
+#### 3. 手动启动探针
 
 推荐将 Token 写入独立权限文件（`--token-file`），避免命令行明文泄露到 `ps` 进程列表：
 
@@ -162,7 +201,7 @@ sha256sum /usr/local/bin/pulse-probe
 printf '%s\n' '<你的 INGEST_TOKEN>' > /etc/pulse-probe.token
 chmod 600 /etc/pulse-probe.token
 
-# 使用默认 Ping 目标 (CF=1.1.1.1, AliDNS=223.5.5.5, Google=8.8.8.8) 启动
+# 使用默认五地 Ping 目标启动
 /usr/local/bin/pulse-probe \
   --url "https://status.example.com" \
   --token-file /etc/pulse-probe.token \
@@ -171,93 +210,30 @@ chmod 600 /etc/pulse-probe.token
   --interval 5
 ```
 
-自定义 Ping 目标（使用标准 ICMP `ping`，支持 `标签=IP或域名` 或直接填 IP/域名，最多 6 个）：
-
-```sh
-/usr/local/bin/pulse-probe \
-  --url "https://status.example.com" \
-  --token-file /etc/pulse-probe.token \
-  --name "hk-edge-01" \
-  --ping "电信=202.97.224.68,联通=219.158.3.1,移动=221.176.23.1,CF=1.1.1.1" \
-  --ping-timeout 2000
-```
-
 如需完全关闭延迟监控，传入 `--ping none` 即可。
 
 ---
 
-### 方式 B：Alpine Linux / 容器一键安装脚本
+### 方式 C：使用环境变量与 Alpine 轻量脚本部署
 
-项目提供 [`probe/install-alpine.sh`](probe/install-alpine.sh)，在完整 Alpine 系统中会自动注册 **OpenRC** 开机自启服务（`/etc/init.d/pulse-probe` + `/etc/conf.d/pulse-probe`）；在无 OpenRC 的精简 Alpine / Podman 容器中会自动以后台进程启动（或配合 `FOREGROUND=1` 前台运行）。
+[`probe/install-alpine.sh`](probe/install-alpine.sh) 专为 Alpine OpenRC 与无 init 精简容器提供环境变量式安装（默认已指向 `yvbai233/prts-beacon`）：
 
 ```sh
-# 可先下载 install-alpine.sh 审查后执行
 wget -O install-alpine.sh \
   https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install-alpine.sh
 
-REPO="yvbai233/prts-beacon" \
-  PANEL_URL="https://status.example.com" \
+PANEL_URL="https://status.example.com" \
   INGEST_TOKEN="<你的 INGEST_TOKEN>" \
   NODE_NAME="alpine-01" \
   NODE_GROUP="default" \
-  PING_TARGETS="CF=1.1.1.1,AliDNS=223.5.5.5,Google=8.8.8.8" \
   sh ./install-alpine.sh
-```
-
-查看运行日志与服务管理（OpenRC）：
-
-```sh
-tail -f /var/log/pulse-probe.log
-rc-service pulse-probe status
-rc-service pulse-probe restart
 ```
 
 容器中使用 `FOREGROUND=1` 作为主进程前台运行：
 
 ```sh
-FOREGROUND=1 REPO="yvbai233/prts-beacon" PANEL_URL="https://status.example.com" \
+FOREGROUND=1 PANEL_URL="https://status.example.com" \
   INGEST_TOKEN="<你的 INGEST_TOKEN>" NODE_NAME="pod-01" sh ./install-alpine.sh
-```
-
----
-
-### 方式 C：Debian / Ubuntu 配置 `systemd` 常驻服务
-
-下载静态二进制到 `/usr/local/bin/pulse-probe` 后，创建环境配置文件与 `systemd` Unit：
-
-```sh
-cat > /etc/pulse-probe.env <<'EOF'
-PANEL_URL=https://status.example.com
-INGEST_TOKEN=<你的 INGEST_TOKEN>
-NODE_NAME=vps-01
-NODE_GROUP=prod
-REPORT_INTERVAL_SECS=5
-PING_TARGETS=CF=1.1.1.1,AliDNS=223.5.5.5,Google=8.8.8.8
-PING_TIMEOUT_MS=2000
-EOF
-chmod 600 /etc/pulse-probe.env
-
-cat > /etc/systemd/system/pulse-probe.service <<'EOF'
-[Unit]
-Description=PRTS Beacon Status Probe
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-EnvironmentFile=/etc/pulse-probe.env
-ExecStart=/usr/local/bin/pulse-probe
-Restart=always
-RestartSec=3
-MemoryMax=32M
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-systemctl daemon-reload
-systemctl enable --now pulse-probe
-journalctl -u pulse-probe -f
 ```
 
 ---
@@ -318,7 +294,7 @@ install -m 755 "target/${ARCH}-unknown-linux-musl/release/pulse-probe" /usr/loca
 | `-n, --name <NAME>` | `NODE_NAME` | 否 | `NODE_ID` | 面板展示名称（最多 64 字符） |
 | `-g, --group <GROUP>` | `NODE_GROUP` | 否 | `"default"` | 分组标签（最多 32 字符） |
 | `-i, --interval <SECS>` | `REPORT_INTERVAL_SECS` | 否 | `5` | 上报间隔秒数（`1`–`60`） |
-| `-p, --ping <TARGETS>` | `PING_TARGETS` | 否 | `CF=1.1.1.1,AliDNS=223.5.5.5,Google=8.8.8.8` | 逗号分隔的 ICMP `ping` 目标（`标签=主机` 或 `主机`，最多 `6` 个；传 `none`/`off` 关闭） |
+| `-p, --ping <TARGETS>` | `PING_TARGETS` | 否 | `中国=101.6.15.130,香港=45.125.0.6,日本=150.65.7.130,美国=64.50.233.100,欧洲=145.220.21.40` | 逗号分隔的 ICMP `ping` 目标（`标签=主机` 或 `主机`，最多 `6` 个；传 `none`/`off` 关闭） |
 | `--ping-timeout <MS>` | `PING_TIMEOUT_MS` | 否 | `2000` | 单次 Ping 超时毫秒数（`200`–`5000`，传给 `-W` 时向上取整秒） |
 | `--once` | — | 否 | `false` | 上报一次后立即退出（用于测试连通性与鉴权） |
 | `--print` | — | 否 | `false` | 仅在终端打印一帧 JSON 并退出，不发起 HTTP 上报 |

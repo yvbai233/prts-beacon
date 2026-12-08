@@ -840,7 +840,7 @@ body {
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  max-width: 240px;
+  max-width: 300px;
 }
 
 .ping-chip {

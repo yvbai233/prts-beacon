@@ -31,7 +31,7 @@ if [ -x "./pulse-probe" ]; then
 elif [ -x "./${ASSET}" ]; then
   SRC_BIN="./${ASSET}"
 else
-  : "${REPO:?Set REPO=owner/repo to download ${ASSET} from GitHub Releases (or place ./pulse-probe in current dir)}"
+  REPO="${REPO:-yvbai233/prts-beacon}"
   DOWNLOAD_URL="https://github.com/${REPO}/releases/latest/download/${ASSET}"
   TMP_BIN="/tmp/${ASSET}.$$"
   echo "Downloading ${DOWNLOAD_URL} ..."
@@ -47,6 +47,7 @@ else
 fi
 
 mkdir -p "$(dirname -- "${BIN_DEST}")"
+rm -f "${BIN_DEST}"
 cp "${SRC_BIN}" "${BIN_DEST}"
 chmod 755 "${BIN_DEST}"
 if [ -n "${TMP_BIN:-}" ]; then
