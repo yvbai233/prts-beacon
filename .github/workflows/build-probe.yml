@@ -50,8 +50,10 @@ jobs:
       matrix:
         include:
           - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
             asset: pulse-probe-linux-amd64
           - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
             asset: pulse-probe-linux-arm64
     steps:
       - name: Checkout repository
@@ -59,14 +61,23 @@ jobs:
 
       - name: Build static musl binary inside Alpine toolchain
         run: |
+          set +e
           docker run --rm \
             -v "$PWD/probe:/src" \
             -w /src \
             -e CARGO_HOME=/tmp/cargo \
             -e RUSTFLAGS="-C target-feature=+crt-static" \
             rust:1-alpine \
-            sh -ec "apk add --no-cache build-base && cargo build --release && chown -R $(id -u):$(id -g) target"
-          cp "probe/target/release/pulse-probe" "${{ matrix.asset }}"
+            sh -ec "apk add --no-cache build-base && cargo build --release --target ${{ matrix.target }} && chown -R $(id -u):$(id -g) target" 2>&1 | tee /tmp/build.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            tail -n 30 /tmp/build.log | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit "$status"
+          fi
+          set -e
+          cp "probe/target/${{ matrix.target }}/release/pulse-probe" "${{ matrix.asset }}"
           chmod +x "${{ matrix.asset }}"
 
       - name: Verify static linking and smoke-test binary
