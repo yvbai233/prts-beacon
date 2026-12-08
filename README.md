@@ -1,5 +1,11 @@
 # PRTS Beacon
 
+[![Release](https://img.shields.io/github/v/release/yvbai233/prts-beacon?style=flat-square&color=00b8d9)](https://github.com/yvbai233/prts-beacon/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/yvbai233/prts-beacon/build-probe.yml?branch=main&style=flat-square)](https://github.com/yvbai233/prts-beacon/actions/workflows/build-probe.yml)
+[![License](https://img.shields.io/github/license/yvbai233/prts-beacon?style=flat-square)](LICENSE)
+![Rust](https://img.shields.io/badge/Probe-Rust%20musl%20Static-f97316?style=flat-square)
+![Cloudflare Workers](https://img.shields.io/badge/Panel-Cloudflare%20Workers-f38020?style=flat-square)
+
 面向低占用 Linux / Alpine / Podman 节点与 Cloudflare Workers 无服务器架构的实时服务器状态监控套件。
 
 - **`probe/`**：纯静态链接 Rust (`musl`) 探针二进制（`x86_64` ~1.8 MB / `aarch64` ~1.5 MB），无 Tokio / serde 依赖，运行时内存仅约 2–4 MB；自动识别 **cgroup v2** 容器 CPU/内存配额，支持标准 ICMP `ping` 并发延迟与丢包率监测。
@@ -19,7 +25,7 @@
 - [延迟监控（标准 ICMP Ping）与容器权限说明](#延迟监控标准-icmp-ping与容器权限说明)
 - [完整配置参数速查表](#完整配置参数速查表)
 - [API 接口与日常运维](#api-接口与日常运维)
-- [本地开发与开源协议](#本地开发与开源协议)
+- [本地开发、更新日志与开源协议](#本地开发更新日志与开源协议)
 
 ---
 
@@ -36,6 +42,24 @@
          ▲  WSS /api/ws (实时快照推送与增量更新)
          │
 [浏览器仪表盘（桌面端 / 移动端自适应）]
+```
+
+### 仓库结构
+
+```text
+prts-beacon/
+├── .github/workflows/build-probe.yml  # CI 验证与 x86_64/arm64 静态二进制自动发布
+├── panel/                             # Cloudflare Workers 后端 + PRTS 前端静态资源
+│   ├── public/                        # index.html / styles.css / app.js / _headers
+│   ├── src/                           # Worker 入口、Durable Object (MonitorHub)、Payload 校验
+│   ├── test/                          # 单元测试
+│   └── wrangler.toml                  # Workers 与 Durable Object 绑定配置
+├── probe/                             # Rust 静态探针源码与一键部署脚本
+│   ├── src/                           # main / metrics / ping / json 零分配序列化
+│   ├── install.sh                     # 通用 Linux / Alpine / 容器一键安装与升级脚本
+│   └── install-alpine.sh              # Alpine OpenRC / 容器环境变量安装脚本
+├── CHANGELOG.md                       # 版本更新日志
+└── LICENSE                            # AGPL-3.0 开源协议
 ```
 
 ### 核心特性
@@ -125,7 +149,7 @@ curl -fsS https://status.example.com/api/health
 
 ### 方式 A：通用一键部署脚本（推荐，支持 systemd / OpenRC / 容器）
 
-项目提供 [`probe/install.sh`](probe/install.sh)，以 `root` 权限执行后会自动识别 `x86_64` / `aarch64` 架构、下载最新静态二进制并按宿主机环境自动注册 **systemd**（Debian/Ubuntu/CentOS/Rocky/Alma）、**OpenRC**（Alpine Linux）或后台/前台守护进程（精简容器）：
+项目提供 [`probe/install.sh`](probe/install.sh)，以 `root` 权限执行后会自动识别 `x86_64` / `aarch64` 架构、下载最新正式版静态二进制、自动停止旧版/残留探针进程，并按宿主机环境注册 **systemd**（Debian/Ubuntu/CentOS/Rocky/Alma）、**OpenRC**（Alpine Linux）或后台/前台守护进程（精简容器）：
 
 ```sh
 (command -v curl >/dev/null 2>&1 && curl -fsSL https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh || wget -qO- https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh) | sh -s -- \
@@ -134,6 +158,8 @@ curl -fsS https://status.example.com/api/health
   --name "node-01" \
   --group "default"
 ```
+
+> 若目标机器无法直接访问 GitHub，可先手动下载二进制上传至服务器，再通过 `--local /path/to/pulse-probe` 离线完成服务安装。
 
 如需自定义 Ping 目标或上报频率（默认已开启 `中国=101.6.15.130,香港=45.125.0.6,日本=150.65.7.130,美国=64.50.233.100,欧洲=145.220.21.40`）：
 
@@ -164,7 +190,7 @@ tail -f /var/log/pulse-probe.log
 
 ### 方式 B：手动下载预编译静态二进制
 
-仓库已通过 GitHub Actions 为 **x86_64 (`amd64`)** 与 **ARM64 (`arm64`)** 自动编译纯静态 `musl` 二进制并发布至 [GitHub Releases (`latest`)](https://github.com/yvbai233/prts-beacon/releases/latest)：
+仓库已通过 GitHub Actions 为 **x86_64 (`amd64`)** 与 **ARM64 (`arm64`)** 自动编译纯静态 `musl` 二进制并随正式版本（如 `v1.0.0`）发布至 [GitHub Releases](https://github.com/yvbai233/prts-beacon/releases)（其中 `/releases/latest/download/...` 始终重定向到最新正式版）：
 
 | 架构 | 下载文件名 | 说明 |
 | --- | --- | --- |
@@ -242,11 +268,11 @@ FOREGROUND=1 PANEL_URL="https://status.example.com" \
 
 #### 使用 GitHub Actions 自动多架构发布
 
-直接 Fork 本仓库并推送到 `main` / `master` 分支（或手动触发 [`.github/workflows/build-probe.yml`](.github/workflows/build-probe.yml)），CI 会完成以下步骤：
+直接 Fork 本仓库，推送至 `main` / `master`（或 PR / 手动触发 [`.github/workflows/build-probe.yml`](.github/workflows/build-probe.yml)）即可自动完成全量编译与测试校验；推送以 `v` 开头的版本标签（例如 `git tag -a v1.0.0 -m "v1.0.0" && git push origin v1.0.0`）时会自动触发正式版 Release 发布：
 
 1. 在 Ubuntu 上运行面板端 TypeScript 类型检查与单元测试。
 2. 分别在 `ubuntu-24.04` (`x86_64`) 与 `ubuntu-24.04-arm` (`aarch64`) 上通过 `rust:1-alpine` 容器构建纯静态 `musl` 二进制，执行 `readelf -l` 验证无 `INTERP` 动态依赖，并冒烟测试 `--version` 与 `--print`。
-3. 生成 `SHA256SUMS.txt` 并自动发布到对应仓库的 GitHub Releases (`latest`)。
+3. 在 `v*` 版本标签触发时生成 `SHA256SUMS.txt` 并自动创建对应版本的正式 GitHub Release（设为 Latest Release）。
 
 #### 在 Alpine Linux 本地手动编译
 
@@ -324,11 +350,11 @@ install -m 755 "target/${ARCH}-unknown-linux-musl/release/pulse-probe" /usr/loca
 - **节点显示「离线」**：浏览器端判定最后上报时间超过 **20 秒** 显示离线。点击离线节点进入「节点详细档案」，点击右上角 **移除节点** 并输入 `INGEST_TOKEN` 即可从 SQLite 中清理。
 - **探针日志出现 `HTTP 401`**：检查探针 `--token` / `--token-file` 是否与 Cloudflare Worker Secrets 中配置的 `INGEST_TOKEN` 一致（注意尾部不要有多余换行或引号）。
 - **启用了 `VIEW_TOKEN` 后页面不显示数据**：页面上方会自动弹出 `[AUTH_REQUIRED]` 认证栏，输入 `VIEW_TOKEN` 解锁即可，令牌仅保存在当前浏览器 `localStorage`。
-- **更新探针版本**：直接重新下载 `releases/latest/download/pulse-probe-linux-amd64`（或 `arm64`）覆盖 `/usr/local/bin/pulse-probe` 并重启服务即可；新版探针与面板均对旧格式保持向后兼容。
+- **更新探针版本**：直接重新执行一次方式 A 的 `probe/install.sh` 一键部署命令即可自动拉取最新正式版、停止旧进程并就地重启；若为手动部署，重新下载 `releases/latest/download/pulse-probe-linux-amd64`（或 `arm64`）覆盖 `/usr/local/bin/pulse-probe` 并重启即可。
 
 ---
 
-## 本地开发与开源协议
+## 本地开发、更新日志与开源协议
 
 面板端常用开发与校验指令：
 
@@ -339,4 +365,4 @@ npm run typecheck  # 运行 TypeScript 类型检查 (tsc --noEmit)
 npm test           # 运行 Payload 校验与工具函数单元测试 (node --test)
 ```
 
-本项目基于 **[GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE)** 开源：允许自由使用、修改与分发；若将修改版本部署为网络服务对外提供使用，需以相同协议开源对应的后端与前端完整源代码。
+版本变更记录见 [`CHANGELOG.md`](CHANGELOG.md)。本项目基于 **[GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE)** 开源：允许自由使用、修改与分发；若将修改版本部署为网络服务对外提供使用，需以相同协议开源对应的后端与前端完整源代码。

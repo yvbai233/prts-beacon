@@ -100,7 +100,7 @@ jobs:
   publish-release:
     runs-on: ubuntu-24.04
     needs: [verify-panel, build-probe]
-    if: github.event_name != 'pull_request'
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
     steps:
       - name: Download built binaries
         uses: actions/download-artifact@v8
@@ -125,9 +125,10 @@ jobs:
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
-          name: ${{ github.ref_type == 'tag' && github.ref_name || 'Latest Probe Binaries' }}
+          tag_name: ${{ github.ref_name }}
+          name: PRTS Beacon ${{ github.ref_name }}
           make_latest: true
+          generate_release_notes: true
           files: |
             pulse-probe-linux-amd64
             pulse-probe-linux-arm64

@@ -1,8 +1,8 @@
 [package]
 name = "pulse-probe"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
-description = "Ultra-low-footprint Linux system status probe for Alpine/Podman"
+description = "Ultra-low-footprint static Linux/Alpine/Podman system status and ICMP ping probe"
 
 [dependencies]
 libc = "0.2"
