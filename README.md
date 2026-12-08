@@ -2,7 +2,7 @@
 
 Real-time server telemetry suite designed for minimal host footprint and serverless edge aggregation:
 
-- **`probe/`**: Standalone static Rust (`musl`) binary (`pulse-probe-linux-amd64` / `pulse-probe-linux-arm64`, ~2–3 MB binary, ~2–4 MB RSS, zero runtime dependencies, zero Tokio/serde overhead). Runs directly on Alpine Linux or inside an Alpine Podman environment, with automatic **cgroup v2** CPU/memory quota awareness and unprivileged concurrent **TCPing** latency/loss monitoring.
+- **`probe/`**: Standalone static Rust (`musl`) binary (`pulse-probe-linux-amd64` / `pulse-probe-linux-arm64`, ~2–3 MB binary, ~2–4 MB RSS, zero runtime dependencies, zero Tokio/serde overhead). Runs directly on Alpine Linux or inside an Alpine Podman environment, with automatic **cgroup v2** CPU/memory quota awareness and concurrent standard `ping` latency/loss monitoring.
 - **`panel/`**: Cloudflare Workers dashboard using **Workers Static Assets** + a single **Durable Object (`MonitorHub`)** backed by **SQLite** and the **WebSocket Hibernation API** (compatible with the Cloudflare Workers Free Plan).
 
 ## Architecture
@@ -118,8 +118,8 @@ CLI flags take precedence over environment variables:
 | `-n, --name` | `NODE_NAME` | No | `NODE_ID` | Display name in dashboard |
 | `-g, --group` | `NODE_GROUP` | No | `"default"` | Group filter tag |
 | `-i, --interval` | `REPORT_INTERVAL_SECS` | No | `5` | Reporting interval in seconds (`1`–`60`; `5s` uses ~69,120 req/day for 4 servers on the 100k/day Cloudflare Free Plan) |
-| `-p, --ping` | `PING_TARGETS` | No | `CF=1.1.1.1:443,AliDNS=223.5.5.5:443,Google=8.8.8.8:443` | Comma-separated TCPing endpoints (`LABEL=HOST:PORT` or `HOST:PORT`, max 6; set `none` to disable) |
-| `--ping-timeout` | `PING_TIMEOUT_MS` | No | `1500` | Per-check TCPing timeout in ms (`200`–`5000`) |
+| `-p, --ping` | `PING_TARGETS` | No | `CF=1.1.1.1,AliDNS=223.5.5.5,Google=8.8.8.8` | Comma-separated ICMP `ping` targets (`LABEL=HOST` or `HOST`, max 6; set `none` to disable) |
+| `--ping-timeout` | `PING_TIMEOUT_MS` | No | `2000` | Per-check `ping` timeout in ms (`200`–`5000`, rounded up to seconds for `-W`) |
 | — | `HOST_PROC` | No | `"/proc"` | `/proc` mount path |
 | — | `HOST_ROOTFS` | No | `"/"` | Root filesystem path (used for `statvfs` & `os-release`) |
 | — | `HOST_OS_RELEASE` | No | Auto-detected | Explicit path to `os-release` |

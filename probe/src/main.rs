@@ -99,8 +99,8 @@ OPTIONS:
   -n, --name <NAME>        Display name (env: NODE_NAME, default: node ID)
   -g, --group <GROUP>      Group tag (env: NODE_GROUP, default: default)
   -i, --interval <SECS>    Report interval 1..=60s (env: REPORT_INTERVAL_SECS, default: 5)
-  -p, --ping <TARGETS>     TCPing targets LABEL=HOST:PORT,... or 'none' (env: PING_TARGETS)
-      --ping-timeout <MS>  TCPing timeout 200..=5000ms (env: PING_TIMEOUT_MS, default: 1500)
+  -p, --ping <TARGETS>     ICMP ping targets LABEL=HOST,... or 'none' (env: PING_TARGETS)
+      --ping-timeout <MS>  Ping timeout 200..=5000ms, rounded up to seconds (env: PING_TIMEOUT_MS, default: 2000)
       --once               Send one sample and exit (for debugging)
       --print              Collect and print one JSON payload to stdout without sending
   -V, --version            Print version and exit

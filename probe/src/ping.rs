@@ -1,4 +1,6 @@
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::io::Read;
+use std::net::Ipv6Addr;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -6,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use crate::json::PingMetric;
 
-pub const DEFAULT_PING_TARGETS: &str = "CF=1.1.1.1:443,AliDNS=223.5.5.5:443,Google=8.8.8.8:443";
-pub const DEFAULT_PING_TIMEOUT_MS: u64 = 1500;
+pub const DEFAULT_PING_TARGETS: &str = "CF=1.1.1.1,AliDNS=223.5.5.5,Google=8.8.8.8";
+pub const DEFAULT_PING_TIMEOUT_MS: u64 = 2000;
 
 const MAX_PING_TARGETS: usize = 6;
 const PING_WINDOW: usize = 20;
@@ -49,52 +51,49 @@ fn normalize_target(addr: &str) -> Option<String> {
         return None;
     }
 
-    if trimmed.starts_with('[') {
-        let end = trimmed.find(']')?;
-        let host = &trimmed[1..end];
-        if host.is_empty() {
-            return None;
-        }
-        let rest = &trimmed[end + 1..];
-        if rest.is_empty() {
-            Some(format!("[{host}]:443"))
-        } else if let Some(port_str) = rest.strip_prefix(':') {
+    let host = if let Some(after_open) = trimmed.strip_prefix('[') {
+        let end = after_open.find(']')?;
+        let inner = &after_open[..end];
+        let rest = &after_open[end + 1..];
+        if !rest.is_empty() {
+            let port_str = rest.strip_prefix(':')?;
             let port: u16 = port_str.parse().ok()?;
             if port == 0 {
                 return None;
             }
-            Some(trimmed.to_string())
+        }
+        inner
+    } else if let Some((h, port_str)) = trimmed.split_once(':') {
+        if port_str.contains(':') {
+            trimmed
         } else {
-            None
+            let port: u16 = port_str.parse().ok()?;
+            if port == 0 {
+                return None;
+            }
+            h
         }
-    } else if let Some((host, port_str)) = trimmed.split_once(':') {
-        if port_str.contains(':') || host.is_empty() {
-            return None;
-        }
-        let port: u16 = port_str.parse().ok()?;
-        if port == 0 {
-            return None;
-        }
-        Some(trimmed.to_string())
     } else {
-        Some(format!("{trimmed}:443"))
+        trimmed
+    };
+
+    if host.is_empty() || host.starts_with('-') {
+        return None;
     }
+    if !host
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':')
+    {
+        return None;
+    }
+    if host.contains(':') && host.parse::<Ipv6Addr>().is_err() {
+        return None;
+    }
+
+    Some(host.to_string())
 }
 
-fn derive_label(normalized: &str) -> String {
-    if let Some(rest) = normalized.strip_prefix('[') {
-        if let Some(end) = rest.find(']') {
-            return rest[..end].to_string();
-        }
-    }
-    normalized
-        .split(':')
-        .next()
-        .unwrap_or(normalized)
-        .to_string()
-}
-
-/// Parse comma-separated TCPing targets (`LABEL=HOST:PORT` or `HOST:PORT`, or `none`/`off`).
+/// Parse comma-separated ping targets (`LABEL=HOST` or `HOST`, or `none`/`off`).
 pub fn parse_targets(raw: &str) -> Vec<PingTarget> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -124,8 +123,8 @@ pub fn parse_targets(raw: &str) -> Vec<PingTarget> {
         };
 
         let label_src = match raw_label {
-            Some(l) if !l.is_empty() => l.to_string(),
-            _ => derive_label(&normalized),
+            Some(l) if !l.is_empty() => l,
+            _ => normalized.as_str(),
         };
 
         let name: String = label_src.chars().take(24).collect();
@@ -141,40 +140,99 @@ pub fn parse_targets(raw: &str) -> Vec<PingTarget> {
     targets
 }
 
-fn probe_target(target: &str, timeout: Duration) -> Option<f64> {
-    let addrs: Vec<SocketAddr> = if let Ok(addr) = target.parse::<SocketAddr>() {
-        vec![addr]
-    } else if let Ok(resolved) = target.to_socket_addrs() {
-        resolved.take(4).collect()
-    } else {
-        return None;
-    };
-
-    if addrs.is_empty() {
+fn extract_leading_f64(s: &str) -> Option<f64> {
+    let trimmed = s.trim_start();
+    let end = trimmed
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(trimmed.len());
+    if end == 0 {
         return None;
     }
+    let val: f64 = trimmed[..end].parse().ok()?;
+    if val.is_finite() && val >= 0.0 {
+        Some((val.clamp(0.0, 30000.0) * 100.0).round() / 100.0)
+    } else {
+        None
+    }
+}
 
-    let deadline_start = Instant::now();
-    for addr in addrs {
-        let elapsed = deadline_start.elapsed();
-        if elapsed >= timeout {
+fn parse_ping_rtt_ms(output: &str) -> Option<f64> {
+    for line in output.lines() {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("ping statistics") {
             break;
         }
-        let rem = timeout - elapsed;
-        let attempt_start = Instant::now();
-        if let Ok(stream) = TcpStream::connect_timeout(&addr, rem) {
-            let ms = attempt_start.elapsed().as_secs_f64() * 1000.0;
-            drop(stream);
-            let clamped = if ms.is_finite() {
-                ms.clamp(0.0, 30000.0)
-            } else {
-                0.0
-            };
-            return Some((clamped * 100.0).round() / 100.0);
+        if let Some(idx) = lower.find("time=").or_else(|| lower.find("time<")) {
+            let after = &lower[idx + 5..];
+            if let Some(ms) = extract_leading_f64(after) {
+                return Some(ms);
+            }
+        }
+    }
+
+    for line in output.lines() {
+        if line.contains("min/avg/max") {
+            if let Some((_, rhs)) = line.split_once('=') {
+                if let Some(stats_tok) = rhs.split_whitespace().next() {
+                    if let Some(avg_str) = stats_tok.split('/').nth(1) {
+                        if let Some(ms) = extract_leading_f64(avg_str) {
+                            return Some(ms);
+                        }
+                    }
+                }
+            }
         }
     }
 
     None
+}
+
+fn probe_target(target: &str, timeout: Duration) -> Option<f64> {
+    // BusyBox ping -W requires an integer number of seconds.
+    let timeout_secs = ((timeout.as_millis() as u64).saturating_add(999) / 1000).clamp(1, 5);
+    let timeout_arg = timeout_secs.to_string();
+
+    let mut cmd = Command::new("ping");
+    if target.parse::<Ipv6Addr>().is_ok() {
+        cmd.arg("-6");
+    }
+    cmd.args(["-c", "1", "-W", &timeout_arg, target])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+
+    let mut child = cmd.spawn().ok()?;
+    let hard_deadline = Duration::from_secs(timeout_secs) + Duration::from_millis(800);
+    let start = Instant::now();
+
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if start.elapsed() >= hard_deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+
+    if !status.success() {
+        return None;
+    }
+
+    let mut stdout = child.stdout.take()?;
+    let mut output = String::new();
+    let _ = stdout.take(4096).read_to_string(&mut output);
+    parse_ping_rtt_ms(&output)
 }
 
 pub struct PingRunner {
@@ -205,7 +263,7 @@ impl PingRunner {
             .join(",")
     }
 
-    /// Probe all configured TCP endpoints concurrently using scoped OS threads.
+    /// Ping all configured hosts concurrently using scoped OS threads.
     pub fn probe_once(&mut self) -> Vec<PingMetric> {
         if self.targets.is_empty() {
             return Vec::new();
@@ -247,12 +305,12 @@ pub struct PingMonitor {
 }
 
 impl PingMonitor {
-    /// Run an initial synchronous probe and spawn a background thread so 5s reports never stall.
+    /// Run an initial synchronous ping pass and spawn a background thread so 5s reports never stall.
     pub fn start(
         mut runner: PingRunner,
         interval_secs: u64,
         running: &'static AtomicBool,
-    ) -> (Self, Vec<PingMetric>) {
+      ) -> (Self, Vec<PingMetric>) {
         if runner.is_empty() {
             return (Self { latest: None }, Vec::new());
         }
