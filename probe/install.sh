@@ -11,6 +11,7 @@ CLI_PING=""
 CLI_PING_TIMEOUT=""
 CLI_REPO=""
 CLI_BIN=""
+CLI_LOCAL=""
 UNINSTALL=0
 
 print_usage() {
@@ -31,6 +32,7 @@ OPTIONS:
       --ping-timeout <MS>  Ping timeout 200..=5000ms (env: PING_TIMEOUT_MS, default: 2000)
       --repo <OWNER/REPO>  GitHub release repo (default: yvbai233/prts-beacon)
       --bin <PATH>         Install binary path (default: /usr/local/bin/pulse-probe)
+      --local <PATH>       Use an existing local binary instead of downloading
       --uninstall          Stop service and remove pulse-probe
   -h, --help               Show this help
 EOF
@@ -140,6 +142,15 @@ while [ $# -gt 0 ]; do
       CLI_BIN="${1#*=}"
       shift
       ;;
+    --local)
+      [ $# -ge 2 ] || { echo "Missing value for $1" >&2; exit 2; }
+      CLI_LOCAL="$2"
+      shift 2
+      ;;
+    --local=*)
+      CLI_LOCAL="${1#*=}"
+      shift
+      ;;
     *)
       echo "Unknown option: $1 (try --help)" >&2
       exit 2
@@ -154,22 +165,55 @@ fi
 
 REPO="${CLI_REPO:-${REPO:-yvbai233/prts-beacon}}"
 BIN_DEST="${CLI_BIN:-${BIN_DEST:-/usr/local/bin/pulse-probe}}"
+LOCAL_BIN="${CLI_LOCAL:-${LOCAL_BIN:-}}"
+
+stop_existing_probes() {
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl stop pulse-probe >/dev/null 2>&1 || true
+  fi
+  if command -v openrc-run >/dev/null 2>&1 && [ -d /run/openrc ]; then
+    rc-service pulse-probe stop >/dev/null 2>&1 || true
+  fi
+
+  killed=0
+  if [ -f /run/pulse-probe.pid ]; then
+    OLD_PID=$(cat /run/pulse-probe.pid 2>/dev/null || true)
+    if [ -n "${OLD_PID}" ] && kill "${OLD_PID}" 2>/dev/null; then
+      killed=1
+    fi
+    rm -f /run/pulse-probe.pid
+  fi
+
+  for comm_file in /proc/[0-9]*/comm; do
+    [ -r "${comm_file}" ] || continue
+    proc_dir=${comm_file%/comm}
+    pid=${proc_dir#/proc/}
+    [ "${pid}" = "$$" ] && continue
+    comm=$(cat "${comm_file}" 2>/dev/null || true)
+    case "${comm}" in
+      pulse-probe*)
+        if kill "${pid}" 2>/dev/null; then
+          killed=1
+        fi
+        ;;
+    esac
+  done
+
+  if [ "${killed}" = "1" ]; then
+    sleep 1
+  fi
+}
 
 if [ "${UNINSTALL}" = "1" ]; then
+  stop_existing_probes
   if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl disable --now pulse-probe >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/pulse-probe.service /etc/pulse-probe.env
     systemctl daemon-reload >/dev/null 2>&1 || true
   fi
   if command -v openrc-run >/dev/null 2>&1 && [ -d /run/openrc ]; then
-    rc-service pulse-probe stop >/dev/null 2>&1 || true
     rc-update del pulse-probe default >/dev/null 2>&1 || true
     rm -f /etc/init.d/pulse-probe /etc/conf.d/pulse-probe
-  fi
-  if [ -f /run/pulse-probe.pid ]; then
-    OLD_PID=$(cat /run/pulse-probe.pid 2>/dev/null || true)
-    [ -n "${OLD_PID}" ] && kill "${OLD_PID}" 2>/dev/null || true
-    rm -f /run/pulse-probe.pid
   fi
   rm -f "${BIN_DEST}"
   echo "pulse-probe uninstalled cleanly."
@@ -210,10 +254,13 @@ case "${ARCH}" in
 esac
 
 TMP_BIN=""
-if [ -x "./pulse-probe" ]; then
-  SRC_BIN="./pulse-probe"
-elif [ -x "./${ASSET}" ]; then
-  SRC_BIN="./${ASSET}"
+if [ -n "${LOCAL_BIN}" ]; then
+  if [ ! -f "${LOCAL_BIN}" ]; then
+    echo "Local binary not found: ${LOCAL_BIN}" >&2
+    exit 1
+  fi
+  echo "Using local binary: ${LOCAL_BIN}"
+  SRC_BIN="${LOCAL_BIN}"
 else
   DOWNLOAD_URL="https://github.com/${REPO}/releases/latest/download/${ASSET}"
   TMP_BIN="/tmp/${ASSET}.$$"
@@ -229,6 +276,8 @@ else
   SRC_BIN="${TMP_BIN}"
 fi
 
+stop_existing_probes
+
 mkdir -p "$(dirname -- "${BIN_DEST}")"
 rm -f "${BIN_DEST}"
 cp "${SRC_BIN}" "${BIN_DEST}"
@@ -236,6 +285,7 @@ chmod 755 "${BIN_DEST}"
 if [ -n "${TMP_BIN}" ]; then
   rm -f "${TMP_BIN}"
 fi
+echo "Installed ${BIN_DEST} ($("${BIN_DEST}" --version 2>/dev/null || echo unknown))"
 
 # 1) systemd (Debian, Ubuntu, CentOS, Rocky, Alma, etc.)
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
@@ -247,8 +297,12 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     printf 'NODE_NAME=%s\n' "${NODE_NAME}"
     printf 'NODE_GROUP=%s\n' "${NODE_GROUP}"
     printf 'REPORT_INTERVAL_SECS=%s\n' "${REPORT_INTERVAL_SECS}"
-    [ -n "${PING_TARGETS}" ] && printf 'PING_TARGETS=%s\n' "${PING_TARGETS}"
-    [ -n "${PING_TIMEOUT_MS}" ] && printf 'PING_TIMEOUT_MS=%s\n' "${PING_TIMEOUT_MS}"
+    if [ -n "${PING_TARGETS}" ]; then
+      printf 'PING_TARGETS=%s\n' "${PING_TARGETS}"
+    fi
+    if [ -n "${PING_TIMEOUT_MS}" ]; then
+      printf 'PING_TIMEOUT_MS=%s\n' "${PING_TIMEOUT_MS}"
+    fi
   } > /etc/pulse-probe.env
   umask 022
   chmod 600 /etc/pulse-probe.env
@@ -289,8 +343,12 @@ if command -v openrc-run >/dev/null 2>&1 && [ -d /run/openrc ]; then
     printf 'NODE_NAME=%s\n' "$(sh_quote "${NODE_NAME}")"
     printf 'NODE_GROUP=%s\n' "$(sh_quote "${NODE_GROUP}")"
     printf 'REPORT_INTERVAL_SECS=%s\n' "$(sh_quote "${REPORT_INTERVAL_SECS}")"
-    [ -n "${PING_TARGETS}" ] && printf 'PING_TARGETS=%s\n' "$(sh_quote "${PING_TARGETS}")"
-    [ -n "${PING_TIMEOUT_MS}" ] && printf 'PING_TIMEOUT_MS=%s\n' "$(sh_quote "${PING_TIMEOUT_MS}")"
+    if [ -n "${PING_TARGETS}" ]; then
+      printf 'PING_TARGETS=%s\n' "$(sh_quote "${PING_TARGETS}")"
+    fi
+    if [ -n "${PING_TIMEOUT_MS}" ]; then
+      printf 'PING_TIMEOUT_MS=%s\n' "$(sh_quote "${PING_TIMEOUT_MS}")"
+    fi
   } > /etc/conf.d/pulse-probe
   chmod 600 /etc/conf.d/pulse-probe
 
@@ -311,7 +369,9 @@ depend() {
 
 start_pre() {
   set -a
-  [ -f /etc/conf.d/pulse-probe ] && . /etc/conf.d/pulse-probe
+  if [ -f /etc/conf.d/pulse-probe ]; then
+    . /etc/conf.d/pulse-probe
+  fi
   set +a
 }
 EOF
@@ -329,12 +389,9 @@ if [ "${FOREGROUND:-0}" = "1" ]; then
   exec "${BIN_DEST}"
 fi
 
-if [ -f /run/pulse-probe.pid ]; then
-  OLD_PID=$(cat /run/pulse-probe.pid 2>/dev/null || true)
-  [ -n "${OLD_PID}" ] && kill "${OLD_PID}" 2>/dev/null || true
-fi
-
 mkdir -p /var/log /run
 nohup "${BIN_DEST}" >/var/log/pulse-probe.log 2>&1 &
 echo $! > /run/pulse-probe.pid
 echo "pulse-probe started (PID $(cat /run/pulse-probe.pid)). Logs: /var/log/pulse-probe.log"
+sleep 1
+head -n 5 /var/log/pulse-probe.log 2>/dev/null || true

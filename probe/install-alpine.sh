@@ -11,6 +11,41 @@ REPORT_INTERVAL_SECS="${REPORT_INTERVAL_SECS:-5}"
 PING_TARGETS="${PING_TARGETS:-}"
 PING_TIMEOUT_MS="${PING_TIMEOUT_MS:-}"
 BIN_DEST="${BIN_DEST:-/usr/local/bin/pulse-probe}"
+LOCAL_BIN="${LOCAL_BIN:-}"
+
+stop_existing_probes() {
+  if command -v openrc-run >/dev/null 2>&1 && [ -d /run/openrc ]; then
+    rc-service pulse-probe stop >/dev/null 2>&1 || true
+  fi
+
+  killed=0
+  if [ -f /run/pulse-probe.pid ]; then
+    OLD_PID=$(cat /run/pulse-probe.pid 2>/dev/null || true)
+    if [ -n "${OLD_PID}" ] && kill "${OLD_PID}" 2>/dev/null; then
+      killed=1
+    fi
+    rm -f /run/pulse-probe.pid
+  fi
+
+  for comm_file in /proc/[0-9]*/comm; do
+    [ -r "${comm_file}" ] || continue
+    proc_dir=${comm_file%/comm}
+    pid=${proc_dir#/proc/}
+    [ "${pid}" = "$$" ] && continue
+    comm=$(cat "${comm_file}" 2>/dev/null || true)
+    case "${comm}" in
+      pulse-probe*)
+        if kill "${pid}" 2>/dev/null; then
+          killed=1
+        fi
+        ;;
+    esac
+  done
+
+  if [ "${killed}" = "1" ]; then
+    sleep 1
+  fi
+}
 
 ARCH=$(uname -m)
 case "${ARCH}" in
@@ -26,10 +61,14 @@ case "${ARCH}" in
     ;;
 esac
 
-if [ -x "./pulse-probe" ]; then
-  SRC_BIN="./pulse-probe"
-elif [ -x "./${ASSET}" ]; then
-  SRC_BIN="./${ASSET}"
+TMP_BIN=""
+if [ -n "${LOCAL_BIN}" ]; then
+  if [ ! -f "${LOCAL_BIN}" ]; then
+    echo "Local binary not found: ${LOCAL_BIN}" >&2
+    exit 1
+  fi
+  echo "Using local binary: ${LOCAL_BIN}"
+  SRC_BIN="${LOCAL_BIN}"
 else
   REPO="${REPO:-yvbai233/prts-beacon}"
   DOWNLOAD_URL="https://github.com/${REPO}/releases/latest/download/${ASSET}"
@@ -46,13 +85,16 @@ else
   SRC_BIN="${TMP_BIN}"
 fi
 
+stop_existing_probes
+
 mkdir -p "$(dirname -- "${BIN_DEST}")"
 rm -f "${BIN_DEST}"
 cp "${SRC_BIN}" "${BIN_DEST}"
 chmod 755 "${BIN_DEST}"
-if [ -n "${TMP_BIN:-}" ]; then
+if [ -n "${TMP_BIN}" ]; then
   rm -f "${TMP_BIN}"
 fi
+echo "Installed ${BIN_DEST} ($("${BIN_DEST}" --version 2>/dev/null || echo unknown))"
 
 # If running on an OpenRC-managed Alpine system, install and start as a service.
 if command -v openrc-run >/dev/null 2>&1 && [ -d /run/openrc ]; then
@@ -65,8 +107,12 @@ NODE_NAME="${NODE_NAME}"
 NODE_GROUP="${NODE_GROUP}"
 REPORT_INTERVAL_SECS="${REPORT_INTERVAL_SECS}"
 EOF
-  [ -n "${PING_TARGETS}" ] && printf 'PING_TARGETS="%s"\n' "${PING_TARGETS}" >> /etc/conf.d/pulse-probe
-  [ -n "${PING_TIMEOUT_MS}" ] && printf 'PING_TIMEOUT_MS="%s"\n' "${PING_TIMEOUT_MS}" >> /etc/conf.d/pulse-probe
+  if [ -n "${PING_TARGETS}" ]; then
+    printf 'PING_TARGETS="%s"\n' "${PING_TARGETS}" >> /etc/conf.d/pulse-probe
+  fi
+  if [ -n "${PING_TIMEOUT_MS}" ]; then
+    printf 'PING_TIMEOUT_MS="%s"\n' "${PING_TIMEOUT_MS}" >> /etc/conf.d/pulse-probe
+  fi
   chmod 600 /etc/conf.d/pulse-probe
 
   cat > /etc/init.d/pulse-probe <<'EOF'
@@ -86,7 +132,9 @@ depend() {
 
 start_pre() {
   set -a
-  [ -f /etc/conf.d/pulse-probe ] && . /etc/conf.d/pulse-probe
+  if [ -f /etc/conf.d/pulse-probe ]; then
+    . /etc/conf.d/pulse-probe
+  fi
   set +a
 }
 EOF
@@ -104,12 +152,9 @@ if [ "${FOREGROUND:-0}" = "1" ]; then
   exec "${BIN_DEST}"
 fi
 
-if [ -f /run/pulse-probe.pid ]; then
-  OLD_PID=$(cat /run/pulse-probe.pid 2>/dev/null || true)
-  [ -n "${OLD_PID}" ] && kill "${OLD_PID}" 2>/dev/null || true
-fi
-
 mkdir -p /var/log /run
 nohup "${BIN_DEST}" >/var/log/pulse-probe.log 2>&1 &
 echo $! > /run/pulse-probe.pid
 echo "pulse-probe started (PID $(cat /run/pulse-probe.pid)). Logs: /var/log/pulse-probe.log"
+sleep 1
+head -n 5 /var/log/pulse-probe.log 2>/dev/null || true
