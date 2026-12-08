@@ -1,0 +1,214 @@
+import { MonitorHub } from "./hub";
+import { type Env, isValidNodeId, timingSafeEqual } from "./types";
+
+export { MonitorHub };
+
+const MAX_INGEST_BYTES = 16384;
+const CSP_POLICY =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+
+function withApiSecurityHeaders(res: Response): Response {
+  if (res.status === 101) {
+    return res;
+  }
+  const headers = new Headers(res.headers);
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("X-Frame-Options", "DENY");
+  headers.set("Referrer-Policy", "no-referrer");
+  headers.set("Cache-Control", "no-store");
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  });
+}
+
+function withAssetSecurityHeaders(res: Response): Response {
+  const headers = new Headers(res.headers);
+  headers.set("Content-Security-Policy", CSP_POLICY);
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("X-Frame-Options", "DENY");
+  headers.set("Referrer-Policy", "no-referrer");
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  });
+}
+
+function extractBearerHeader(request: Request): string | null {
+  const auth = request.headers.get("Authorization");
+  if (!auth) return null;
+  const match = /^Bearer\s+(.+)$/i.exec(auth.trim());
+  return match && match[1] ? match[1].trim() : null;
+}
+
+function decodeBase64Url(encoded: string): string | null {
+  try {
+    const b64 = encoded.replace(/-/g, "+").replace(/_/g, "/");
+    const padLen = (4 - (b64.length % 4)) % 4;
+    const binary = atob(b64 + "=".repeat(padLen));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder().decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function extractWsToken(request: Request): string | null {
+  const bearer = extractBearerHeader(request);
+  if (bearer) return bearer;
+
+  const protoHeader = request.headers.get("Sec-WebSocket-Protocol");
+  if (!protoHeader) return null;
+
+  for (const part of protoHeader.split(",")) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith("bearer.")) {
+      const decoded = decodeBase64Url(trimmed.slice("bearer.".length));
+      if (decoded && decoded.trim()) {
+        return decoded.trim();
+      }
+    }
+  }
+  return null;
+}
+
+function getHubStub(env: Env): DurableObjectStub<MonitorHub> {
+  const id = env.MONITOR_HUB.idFromName("global");
+  return env.MONITOR_HUB.get(id);
+}
+
+function unauthorized(message = "Unauthorized"): Response {
+  return withApiSecurityHeaders(
+    Response.json(
+      { error: message },
+      {
+        status: 401,
+        headers: { "WWW-Authenticate": "Bearer" },
+      }
+    )
+  );
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+
+    if (request.method === "GET" && path === "/api/health") {
+      return withApiSecurityHeaders(Response.json({ ok: true, ts: Date.now() }));
+    }
+
+    if (request.method === "POST" && path === "/api/ingest") {
+      const expected = env.INGEST_TOKEN?.trim();
+      if (!expected) {
+        return withApiSecurityHeaders(
+          Response.json(
+            { error: "Server INGEST_TOKEN is not configured" },
+            { status: 500 }
+          )
+        );
+      }
+
+      const contentLength = Number(request.headers.get("Content-Length") || 0);
+      if (Number.isFinite(contentLength) && contentLength > MAX_INGEST_BYTES) {
+        return withApiSecurityHeaders(
+          Response.json({ error: "Payload too large" }, { status: 413 })
+        );
+      }
+
+      const token = extractBearerHeader(request);
+      if (!token || !timingSafeEqual(token, expected)) {
+        return unauthorized("Invalid ingest token");
+      }
+
+      const hub = getHubStub(env);
+      const res = await hub.fetch(new Request("https://hub.internal/ingest", request));
+      return withApiSecurityHeaders(res);
+    }
+
+    if (request.method === "DELETE" && path.startsWith("/api/nodes/")) {
+      const expected = env.INGEST_TOKEN?.trim();
+      if (!expected) {
+        return withApiSecurityHeaders(
+          Response.json(
+            { error: "Server INGEST_TOKEN is not configured" },
+            { status: 500 }
+          )
+        );
+      }
+      const token = extractBearerHeader(request);
+      if (!token || !timingSafeEqual(token, expected)) {
+        return unauthorized("Invalid ingest token");
+      }
+
+      const rawSegment = path.slice("/api/nodes/".length);
+      let decodedId: string;
+      try {
+        decodedId = decodeURIComponent(rawSegment).trim();
+      } catch {
+        return withApiSecurityHeaders(
+          Response.json({ error: "Malformed node id" }, { status: 400 })
+        );
+      }
+      if (!isValidNodeId(decodedId)) {
+        return withApiSecurityHeaders(
+          Response.json({ error: "Invalid node id" }, { status: 400 })
+        );
+      }
+
+      const hub = getHubStub(env);
+      const res = await hub.fetch(
+        new Request(`https://hub.internal/nodes/${encodeURIComponent(decodedId)}`, {
+          method: "DELETE",
+        })
+      );
+      return withApiSecurityHeaders(res);
+    }
+
+    if (request.method === "GET" && path === "/api/nodes") {
+      const viewToken = env.VIEW_TOKEN?.trim();
+      if (viewToken) {
+        const token = extractBearerHeader(request);
+        if (!token || !timingSafeEqual(token, viewToken)) {
+          return unauthorized("View token required");
+        }
+      }
+
+      const hub = getHubStub(env);
+      const res = await hub.fetch("https://hub.internal/nodes");
+      return withApiSecurityHeaders(res);
+    }
+
+    if (request.method === "GET" && path === "/api/ws") {
+      const origin = request.headers.get("Origin");
+      if (origin && origin !== url.origin) {
+        return withApiSecurityHeaders(
+          Response.json(
+            { error: "Cross-origin WebSocket forbidden" },
+            { status: 403 }
+          )
+        );
+      }
+
+      const viewToken = env.VIEW_TOKEN?.trim();
+      if (viewToken) {
+        const token = extractWsToken(request);
+        if (!token || !timingSafeEqual(token, viewToken)) {
+          return unauthorized("View token required");
+        }
+      }
+
+      const hub = getHubStub(env);
+      const res = await hub.fetch(new Request("https://hub.internal/ws", request));
+      return withApiSecurityHeaders(res);
+    }
+
+    const assetRes = await env.ASSETS.fetch(request);
+    return withAssetSecurityHeaders(assetRes);
+  },
+};

@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PRTS // 节点遥测终端</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="bg-textures" aria-hidden="true">
+      <div class="tex-noise"></div>
+      <div class="tex-grid"></div>
+      <div class="tex-scanlines"></div>
+      <div class="bg-watermark">
+        <svg class="watermark-rhodes" viewBox="0 0 240 240" width="240" height="240">
+          <polygon points="120,12 228,120 120,228 12,120" fill="none" stroke="currentColor" stroke-width="1.5" />
+          <polygon points="120,34 206,120 120,206 34,120" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="6 4" />
+          <line x1="120" y1="62" x2="120" y2="178" stroke="currentColor" stroke-width="2" />
+          <line x1="88" y1="120" x2="152" y2="120" stroke="currentColor" stroke-width="1.5" />
+          <rect x="114" y="114" width="12" height="12" fill="currentColor" />
+        </svg>
+        <div class="watermark-hex mono">
+          <span>0x3F_PRTS_NET // SYS_NOMINAL</span>
+          <span>SEC_LVL: CLASSIFIED // TELEMETRY</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="shell">
+      <header class="command-strip hud-frame">
+        <span class="hud-corner tl" aria-hidden="true"></span>
+        <span class="hud-corner tr" aria-hidden="true"></span>
+        <span class="hud-corner bl" aria-hidden="true"></span>
+        <span class="hud-corner br" aria-hidden="true"></span>
+        <span class="hud-code tl mono" aria-hidden="true">[01/A]</span>
+        <span class="hud-code tr mono" aria-hidden="true">PRTS.OS // V2.4</span>
+
+        <div class="brand-row">
+          <div class="brand-left">
+            <svg class="brand-emblem" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+              <polygon points="12,1 23,12 12,23 1,12" fill="none" stroke="#3F72AF" stroke-width="1.5" />
+              <polygon points="12,6 18,12 12,18 6,12" fill="#00F0FF" />
+            </svg>
+            <h1 class="brand-title">PRTS // 服务器实时遥测终端</h1>
+            <span id="ws-status" class="ws-pill" data-state="connecting">
+              <span class="ws-bar" aria-hidden="true"></span>
+              <span id="ws-status-text" class="mono">连接中 // SYNC</span>
+            </span>
+          </div>
+          <div class="brand-actions">
+            <span id="sys-clock" class="sys-clock mono">SYS // --:--:--</span>
+            <button id="token-btn" class="btn btn-ghost" type="button" hidden>
+              设置访问令牌
+            </button>
+          </div>
+        </div>
+
+        <section class="aggregate-bar" aria-label="集群实时汇总">
+          <div class="agg-cell">
+            <div class="agg-head">
+              <span class="agg-label">在线节点</span>
+              <span class="agg-code mono">NODES_ONLINE</span>
+            </div>
+            <span id="agg-nodes" class="agg-value mono">0 / 0</span>
+          </div>
+          <div class="agg-cell">
+            <div class="agg-head">
+              <span class="agg-label">平均 CPU 负载</span>
+              <span class="agg-code mono">AVG_CPU_LOAD</span>
+            </div>
+            <span id="agg-cpu" class="agg-value mono">0.0%</span>
+          </div>
+          <div class="agg-cell">
+            <div class="agg-head">
+              <span class="agg-label">集群内存占用</span>
+              <span class="agg-code mono">FLEET_MEMORY</span>
+            </div>
+            <span id="agg-mem" class="agg-value mono">0 B / 0 B</span>
+          </div>
+          <div class="agg-cell">
+            <div class="agg-head">
+              <span class="agg-label">实时网络吞吐</span>
+              <span class="agg-code mono">LIVE_THROUGHPUT</span>
+            </div>
+            <span id="agg-net" class="agg-value mono">↓ 0 B/s · ↑ 0 B/s</span>
+          </div>
+          <div class="agg-cell agg-cell-traffic">
+            <div class="agg-head">
+              <span class="agg-label">总出入站流量</span>
+              <span class="agg-code mono">TOTAL_TRAFFIC</span>
+            </div>
+            <span id="agg-traffic" class="agg-value mono">↓ 0 B / ↑ 0 B</span>
+            <span id="agg-traffic-sum" class="agg-sub mono">累计总计 0 B</span>
+          </div>
+        </section>
+
+        <div class="filter-bar">
+          <div id="group-tabs" class="group-tabs" role="tablist" aria-label="按节点分组筛选"></div>
+          <div class="search-wrap input-tactical">
+            <input
+              id="search-input"
+              class="search-input"
+              type="search"
+              placeholder="检索节点名称、ID、系统或分组..."
+              aria-label="检索节点"
+            />
+            <span class="focus-blink" aria-hidden="true"></span>
+          </div>
+        </div>
+      </header>
+
+      <div id="auth-banner" class="auth-banner hud-frame" hidden>
+        <span class="hud-corner tl" aria-hidden="true"></span>
+        <span class="hud-corner br" aria-hidden="true"></span>
+        <form id="auth-form" class="auth-form">
+          <span class="auth-msg">
+            <strong class="mono">[AUTH_REQUIRED]</strong> 当前终端已启用访问令牌保护，请输入 VIEW_TOKEN 解锁遥测数据。
+          </span>
+          <div class="auth-controls">
+            <div class="input-tactical">
+              <input
+                id="view-token-input"
+                class="text-input"
+                type="password"
+                placeholder="输入 VIEW_TOKEN"
+                required
+              />
+              <span class="focus-blink" aria-hidden="true"></span>
+            </div>
+            <button class="btn btn-primary" type="submit">// 解锁终端</button>
+          </div>
+        </form>
+      </div>
+
+      <main class="workspace" id="workspace">
+        <section class="table-pane hud-frame" aria-label="节点遥测矩阵">
+          <span class="hud-corner tl" aria-hidden="true"></span>
+          <span class="hud-corner tr" aria-hidden="true"></span>
+          <span class="hud-corner bl" aria-hidden="true"></span>
+          <span class="hud-corner br" aria-hidden="true"></span>
+
+          <div class="section-bar">
+            <div class="section-title-group">
+              <span class="section-prefix mono">// 01_FLEET_MATRIX</span>
+              <span class="section-name">节点状态总览</span>
+            </div>
+            <span class="section-meta mono">POLL_INTERVAL: 5S</span>
+          </div>
+
+          <div id="empty-state" class="empty-state" hidden>
+            <div class="empty-tag mono">// 00_NO_SIGNAL</div>
+            <h2>尚未检测到在线探针</h2>
+            <p>
+              在 Alpine / Linux 环境或 Podman 容器中直接运行静态二进制探针，即可向当前面板实时推送 CPU、内存、磁盘、出入站流量及 TCP 连接数遥测数据。
+            </p>
+            <div class="snippet-box">
+              <div class="snippet-head">
+                <span class="mono">BINARY // 探针二进制启动指令</span>
+                <button id="copy-snippet-btn" class="btn btn-ghost btn-sm" type="button">
+                  复制命令
+                </button>
+              </div>
+              <pre id="podman-snippet" class="snippet-code mono"></pre>
+            </div>
+          </div>
+
+          <div id="table-wrap" class="table-wrap">
+            <table class="fleet-table">
+              <thead>
+                <tr>
+                  <th>节点标识 / NODE</th>
+                  <th>处理器 / CPU</th>
+                  <th>内存 / MEMORY</th>
+                  <th>磁盘 / DISK</th>
+                  <th>网络与总流量 / TRAFFIC</th>
+                  <th>负载与运行 / LOAD &amp; UPTIME</th>
+                </tr>
+              </thead>
+              <tbody id="fleet-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <aside id="inspector" class="inspector hud-frame is-active" aria-label="节点详细档案" hidden>
+          <span class="hud-corner tl" aria-hidden="true"></span>
+          <span class="hud-corner tr" aria-hidden="true"></span>
+          <span class="hud-corner bl" aria-hidden="true"></span>
+          <span class="hud-corner br" aria-hidden="true"></span>
+          <div id="insp-scan" class="scan-sweep" aria-hidden="true"></div>
+
+          <div class="section-bar">
+            <div class="section-title-group">
+              <span class="section-prefix mono">// 02_NODE_ARCHIVE</span>
+              <span class="section-name">节点详细档案</span>
+            </div>
+            <span class="section-meta mono">PRTS_INSPECT</span>
+          </div>
+
+          <div class="inspector-head">
+            <div class="inspector-ident">
+              <div class="inspector-title-row">
+                <span id="insp-dot" class="status-diamond"></span>
+                <h2 id="insp-name" class="inspector-title">节点</h2>
+                <span id="insp-group" class="group-tag mono">default</span>
+              </div>
+              <div id="insp-sub" class="inspector-sub mono"></div>
+            </div>
+            <div class="inspector-head-actions">
+              <button id="insp-remove-toggle" class="btn btn-danger-ghost btn-sm" type="button">
+                移除节点
+              </button>
+              <button
+                id="insp-close"
+                class="btn btn-ghost btn-sm"
+                type="button"
+                aria-label="关闭档案"
+              >
+                关闭档案
+              </button>
+            </div>
+          </div>
+
+          <form id="remove-form" class="remove-confirm" hidden>
+            <span id="remove-error" class="remove-msg">
+              请输入 INGEST_TOKEN 以确认删除该节点记录：
+            </span>
+            <div class="remove-controls">
+              <div class="input-tactical">
+                <input
+                  id="ingest-token-input"
+                  class="text-input"
+                  type="password"
+                  placeholder="输入 INGEST_TOKEN"
+                  required
+                />
+                <span class="focus-blink" aria-hidden="true"></span>
+              </div>
+              <button class="btn btn-crisis btn-sm" type="submit">确认删除</button>
+              <button id="remove-cancel" class="btn btn-ghost btn-sm" type="button">取消</button>
+            </div>
+          </form>
+
+          <div class="charts-grid">
+            <div class="chart-panel">
+              <div class="chart-head">
+                <span class="chart-title">CPU 与内存走势 <span class="mono">// COMPUTE_TREND</span></span>
+                <span class="chart-legend">
+                  <span class="legend-item"><i class="swatch swatch-cpu"></i>CPU</span>
+                  <span class="legend-item"><i class="swatch swatch-mem"></i>内存</span>
+                </span>
+              </div>
+              <svg id="chart-compute" class="chart-svg" viewBox="0 0 420 140" preserveAspectRatio="none"></svg>
+            </div>
+
+            <div class="chart-panel">
+              <div class="chart-head">
+                <span class="chart-title">实时网络吞吐 <span class="mono">// NET_THROUGHPUT</span></span>
+                <span class="chart-legend">
+                  <span class="legend-item"><i class="swatch swatch-rx"></i>入站 RX</span>
+                  <span class="legend-item"><i class="swatch swatch-tx"></i>出站 TX</span>
+                </span>
+              </div>
+              <svg id="chart-network" class="chart-svg" viewBox="0 0 420 140" preserveAspectRatio="none"></svg>
+            </div>
+          </div>
+
+          <dl id="insp-specs" class="specs-grid"></dl>
+        </aside>
+      </main>
+    </div>
+
+    <script src="/app.js" defer></script>
+  </body>
+</html>

@@ -1,0 +1,830 @@
+(() => {
+  "use strict";
+
+  const OFFLINE_THRESHOLD_MS = 20000;
+  const MAX_HISTORY = 60;
+  const HEARTBEAT_MS = 25000;
+
+  const state = {
+    nodes: new Map(),
+    history: new Map(),
+    rowMap: new Map(),
+    renderedGroupKeys: "",
+    selectedId: null,
+    activeGroup: "all",
+    search: "",
+    viewToken: localStorage.getItem("pulse_view_token") || "",
+    ws: null,
+    reconnectDelay: 1000,
+    reconnectTimer: null,
+    heartbeatTimer: null,
+    needsAuth: false,
+  };
+
+  const els = {
+    wsStatus: document.getElementById("ws-status"),
+    wsStatusText: document.getElementById("ws-status-text"),
+    sysClock: document.getElementById("sys-clock"),
+    tokenBtn: document.getElementById("token-btn"),
+    aggNodes: document.getElementById("agg-nodes"),
+    aggCpu: document.getElementById("agg-cpu"),
+    aggMem: document.getElementById("agg-mem"),
+    aggNet: document.getElementById("agg-net"),
+    aggTraffic: document.getElementById("agg-traffic"),
+    aggTrafficSum: document.getElementById("agg-traffic-sum"),
+    groupTabs: document.getElementById("group-tabs"),
+    searchInput: document.getElementById("search-input"),
+    authBanner: document.getElementById("auth-banner"),
+    authForm: document.getElementById("auth-form"),
+    viewTokenInput: document.getElementById("view-token-input"),
+    workspace: document.getElementById("workspace"),
+    emptyState: document.getElementById("empty-state"),
+    tableWrap: document.getElementById("table-wrap"),
+    fleetTbody: document.getElementById("fleet-tbody"),
+    podmanSnippet: document.getElementById("podman-snippet"),
+    copySnippetBtn: document.getElementById("copy-snippet-btn"),
+    inspector: document.getElementById("inspector"),
+    inspScan: document.getElementById("insp-scan"),
+    inspDot: document.getElementById("insp-dot"),
+    inspName: document.getElementById("insp-name"),
+    inspGroup: document.getElementById("insp-group"),
+    inspSub: document.getElementById("insp-sub"),
+    inspClose: document.getElementById("insp-close"),
+    inspRemoveToggle: document.getElementById("insp-remove-toggle"),
+    removeForm: document.getElementById("remove-form"),
+    removeError: document.getElementById("remove-error"),
+    ingestTokenInput: document.getElementById("ingest-token-input"),
+    removeCancel: document.getElementById("remove-cancel"),
+    chartCompute: document.getElementById("chart-compute"),
+    chartNetwork: document.getElementById("chart-network"),
+    inspSpecs: document.getElementById("insp-specs"),
+  };
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function encodeBase64Url(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) {
+      bin += String.fromCharCode(bytes[i]);
+    }
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+    const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+    const exp = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+    const val = bytes / Math.pow(1024, exp);
+    return `${val >= 100 || exp === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[exp]}`;
+  }
+
+  function formatRate(bytesPerSec) {
+    return `${formatBytes(bytesPerSec)}/s`;
+  }
+
+  function formatDuration(totalSecs) {
+    const secs = Math.max(0, Math.floor(totalSecs || 0));
+    const days = Math.floor(secs / 86400);
+    const hours = Math.floor((secs % 86400) / 3600);
+    const mins = Math.floor((secs % 3600) / 60);
+    if (days > 0) return `${days}天 ${hours}时`;
+    if (hours > 0) return `${hours}时 ${mins}分`;
+    if (mins > 0) return `${mins}分 ${secs % 60}秒`;
+    return `${secs}秒`;
+  }
+
+  function formatAgo(tsMs) {
+    const diffSec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
+    if (diffSec < 60) return `${diffSec}秒前`;
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}分钟前`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}小时前`;
+    return `${Math.floor(diffSec / 86400)}天前`;
+  }
+
+  function isOnline(node) {
+    return Date.now() - node.last_seen <= OFFLINE_THRESHOLD_MS;
+  }
+
+  function barLevelClass(pct, defaultClass = "") {
+    if (pct >= 90) return "crit";
+    if (pct >= 75) return "warn";
+    return defaultClass;
+  }
+
+  function updateClock() {
+    if (!els.sysClock) return;
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, "0");
+    const mm = String(now.getMinutes()).padStart(2, "0");
+    const ss = String(now.getSeconds()).padStart(2, "0");
+    els.sysClock.textContent = `SYS // ${hh}:${mm}:${ss}`;
+  }
+  updateClock();
+  setInterval(updateClock, 1000);
+
+  // Static binary quick-start snippet
+  function renderPodmanSnippet() {
+    const origin = window.location.origin;
+    els.podmanSnippet.textContent = [
+      "chmod +x ./pulse-probe",
+      "./pulse-probe \\",
+      `  --url "${origin}" \\`,
+      '  --token "<your-ingest-token>" \\',
+      '  --name "alpine-01" \\',
+      '  --group "default" \\',
+      "  --interval 5",
+    ].join("\n");
+  }
+  renderPodmanSnippet();
+
+  els.copySnippetBtn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(els.podmanSnippet.textContent || "");
+      els.copySnippetBtn.textContent = "已复制";
+      setTimeout(() => {
+        els.copySnippetBtn.textContent = "复制命令";
+      }, 1500);
+    } catch {
+      els.copySnippetBtn.textContent = "复制失败";
+    }
+  });
+
+  // WS status display
+  function setWsStatus(stateName, label) {
+    els.wsStatus.setAttribute("data-state", stateName);
+    els.wsStatusText.textContent = label;
+  }
+
+  // Auth banner
+  function showAuthPrompt(show) {
+    state.needsAuth = show;
+    els.authBanner.hidden = !show;
+    els.tokenBtn.hidden = !show && !state.viewToken;
+  }
+
+  els.tokenBtn.addEventListener("click", () => {
+    els.authBanner.hidden = !els.authBanner.hidden;
+  });
+
+  els.authForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const token = els.viewTokenInput.value.trim();
+    if (!token) return;
+    state.viewToken = token;
+    localStorage.setItem("pulse_view_token", token);
+    els.viewTokenInput.value = "";
+    showAuthPrompt(false);
+    connectWebSocket();
+  });
+
+  // Filtering & Sorting
+  function getSortedFilteredNodes() {
+    const query = state.search.trim().toLowerCase();
+    const list = Array.from(state.nodes.values());
+    list.sort((a, b) => {
+      const g = a.group.localeCompare(b.group);
+      if (g !== 0) return g;
+      return a.name.localeCompare(b.name);
+    });
+
+    return list.filter((node) => {
+      if (state.activeGroup !== "all" && node.group !== state.activeGroup) {
+        return false;
+      }
+      if (!query) return true;
+      return (
+        node.name.toLowerCase().includes(query) ||
+        node.id.toLowerCase().includes(query) ||
+        node.group.toLowerCase().includes(query) ||
+        node.os.toLowerCase().includes(query)
+      );
+    });
+  }
+
+  function renderGroupTabs() {
+    const counts = new Map();
+    for (const node of state.nodes.values()) {
+      counts.set(node.group, (counts.get(node.group) || 0) + 1);
+    }
+    const groups = Array.from(counts.keys()).sort();
+    if (state.activeGroup !== "all" && !counts.has(state.activeGroup)) {
+      state.activeGroup = "all";
+    }
+
+    const labels = [
+      `全部节点 (${state.nodes.size})`,
+      ...groups.map((g) => `${g} (${counts.get(g)})`),
+    ];
+    const keys = ["all", ...groups];
+    const keysSignature = keys.join("\0");
+
+    if (state.renderedGroupKeys !== keysSignature) {
+      els.groupTabs.innerHTML = keys
+        .map((key, idx) => {
+          const selected = state.activeGroup === key ? "true" : "false";
+          return `<button class="group-tab" role="tab" type="button" data-group="${escapeHtml(
+            key
+          )}" aria-selected="${selected}">${escapeHtml(labels[idx])}</button>`;
+        })
+        .join("");
+      state.renderedGroupKeys = keysSignature;
+      return;
+    }
+
+    const buttons = els.groupTabs.children;
+    for (let i = 0; i < keys.length && i < buttons.length; i++) {
+      const btn = buttons[i];
+      const selected = state.activeGroup === keys[i] ? "true" : "false";
+      if (btn.textContent !== labels[i]) {
+        btn.textContent = labels[i];
+      }
+      if (btn.getAttribute("aria-selected") !== selected) {
+        btn.setAttribute("aria-selected", selected);
+      }
+    }
+  }
+
+  els.groupTabs.addEventListener("click", (e) => {
+    const btn = e.target.closest(".group-tab");
+    if (!btn) return;
+    state.activeGroup = btn.getAttribute("data-group") || "all";
+    render();
+  });
+
+  els.searchInput.addEventListener("input", () => {
+    state.search = els.searchInput.value;
+    renderTable();
+  });
+
+  // Inline Sparkline SVG (hard angular polyline + deep navy fill + terminal square point)
+  function buildSparklineSvg(points) {
+    const w = 72;
+    const h = 22;
+    if (!points || points.length < 2) {
+      return `<svg class="sparkline" viewBox="0 0 ${w} ${h}" aria-hidden="true"></svg>`;
+    }
+
+    const coords = points.map((pt, i) => {
+      const x = (i / Math.max(1, points.length - 1)) * (w - 4) + 2;
+      const clamped = Math.min(100, Math.max(0, pt.cpu));
+      const y = h - 3 - (clamped / 100) * (h - 6);
+      return [x, y];
+    });
+
+    const linePts = coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+    const firstX = coords[0][0].toFixed(1);
+    const last = coords[coords.length - 1];
+    const areaPts = `${firstX},${h - 1} ${linePts} ${last[0].toFixed(1)},${h - 1}`;
+
+    return `<svg class="sparkline" viewBox="0 0 ${w} ${h}" aria-hidden="true">
+      <polygon fill="var(--deep-navy)" fill-opacity="0.45" points="${areaPts}" />
+      <polyline fill="none" stroke="var(--cyan)" stroke-width="1.5" points="${linePts}" />
+      <rect x="${(last[0] - 1.5).toFixed(1)}" y="${(last[1] - 1.5).toFixed(1)}" width="3" height="3" fill="var(--ink-100)" />
+    </svg>`;
+  }
+
+  function renderAggregate() {
+    const all = Array.from(state.nodes.values());
+    const online = all.filter(isOnline);
+
+    const avgCpu =
+      online.length > 0
+        ? online.reduce((sum, n) => sum + n.cpu.usage, 0) / online.length
+        : 0;
+    const memUsed = online.reduce((sum, n) => sum + n.mem.used, 0);
+    const memTotal = online.reduce((sum, n) => sum + n.mem.total, 0);
+    const rxRate = online.reduce((sum, n) => sum + n.net.rx_rate, 0);
+    const txRate = online.reduce((sum, n) => sum + n.net.tx_rate, 0);
+
+    // Total inbound/outbound traffic across all tracked nodes
+    const totalRx = all.reduce((sum, n) => sum + (n.net?.rx_total || 0), 0);
+    const totalTx = all.reduce((sum, n) => sum + (n.net?.tx_total || 0), 0);
+
+    els.aggNodes.textContent = `${online.length} / ${all.length}`;
+    els.aggCpu.textContent = `${avgCpu.toFixed(1)}%`;
+    els.aggMem.textContent = `${formatBytes(memUsed)} / ${formatBytes(memTotal)}`;
+    els.aggNet.textContent = `↓ ${formatRate(rxRate)} · ↑ ${formatRate(txRate)}`;
+    els.aggTraffic.textContent = `↓ ${formatBytes(totalRx)} / ↑ ${formatBytes(totalTx)}`;
+    els.aggTrafficSum.textContent = `累计总计 ${formatBytes(totalRx + totalTx)}`;
+  }
+
+  function buildNodeCellHtmls(node) {
+    const online = isOnline(node);
+    const memPct = node.mem.total > 0 ? (node.mem.used / node.mem.total) * 100 : 0;
+    const diskPct = node.disk.total > 0 ? (node.disk.used / node.disk.total) * 100 : 0;
+    const series = state.history.get(node.id) || [];
+    const statusText = online
+      ? `${escapeHtml(node.os)} · ${escapeHtml(node.arch)}`
+      : `离线 · 最后上报 ${escapeHtml(formatAgo(node.last_seen))}`;
+
+    return [
+      `<div class="node-cell">
+        <span class="status-diamond ${online ? "" : "offline"}"></span>
+        <div>
+          <div class="node-name-row">
+            <span class="node-name">${escapeHtml(node.name)}</span>
+            <span class="group-tag mono">${escapeHtml(node.group)}</span>
+          </div>
+          <div class="node-meta mono">${statusText}</div>
+        </div>
+      </div>`,
+      `<div class="metric-stack">
+        <div class="cpu-row">
+          <span class="metric-main mono">${node.cpu.usage.toFixed(1)}%</span>
+          ${buildSparklineSvg(series)}
+        </div>
+        <div class="bar-track"><div class="bar-fill ${barLevelClass(node.cpu.usage, "is-cpu")}" style="width:${Math.min(100, node.cpu.usage).toFixed(1)}%"></div></div>
+      </div>`,
+      `<div class="metric-stack">
+        <span class="metric-main mono">${memPct.toFixed(1)}%</span>
+        <div class="bar-track"><div class="bar-fill ${barLevelClass(memPct)}" style="width:${Math.min(100, memPct).toFixed(1)}%"></div></div>
+        <span class="metric-sub mono">${formatBytes(node.mem.used)} / ${formatBytes(node.mem.total)}</span>
+      </div>`,
+      `<div class="metric-stack">
+        <span class="metric-main mono">${diskPct.toFixed(1)}%</span>
+        <div class="bar-track"><div class="bar-fill ${barLevelClass(diskPct)}" style="width:${Math.min(100, diskPct).toFixed(1)}%"></div></div>
+        <span class="metric-sub mono">${formatBytes(node.disk.used)} / ${formatBytes(node.disk.total)}</span>
+      </div>`,
+      `<div class="metric-stack">
+        <span class="metric-main mono">↓ ${formatRate(node.net.rx_rate)} · ↑ ${formatRate(node.net.tx_rate)}</span>
+        <span class="metric-sub mono">总 ↓ ${formatBytes(node.net.rx_total)} / ↑ ${formatBytes(node.net.tx_total)}</span>
+      </div>`,
+      `<div class="metric-stack">
+        <span class="metric-main mono">${node.cpu.load.map((v) => v.toFixed(2)).join(" ")}</span>
+        <span class="metric-sub mono">运行 ${formatDuration(node.uptime)}</span>
+      </div>`,
+    ];
+  }
+
+  function createNodeRow(id) {
+    const tr = document.createElement("tr");
+    tr.setAttribute("data-id", id);
+    tr._cellCache = ["", "", "", "", "", ""];
+    for (let i = 0; i < 6; i++) {
+      tr.appendChild(document.createElement("td"));
+    }
+    return tr;
+  }
+
+  function renderTable() {
+    const totalCount = state.nodes.size;
+    els.emptyState.hidden = totalCount > 0;
+    els.tableWrap.hidden = totalCount === 0;
+
+    if (totalCount === 0) {
+      els.fleetTbody.innerHTML = "";
+      state.rowMap.clear();
+      return;
+    }
+
+    const visible = getSortedFilteredNodes();
+    if (visible.length === 0) {
+      state.rowMap.clear();
+      els.fleetTbody.innerHTML =
+        '<tr><td colspan="6" class="metric-sub">未匹配到符合当前筛选条件的节点。</td></tr>';
+      return;
+    }
+
+    // Clear empty-filter placeholder row if present
+    for (const child of Array.from(els.fleetTbody.children)) {
+      if (!child.hasAttribute("data-id")) {
+        child.remove();
+      }
+    }
+
+    const visibleIds = new Set(visible.map((n) => n.id));
+    for (const [id, tr] of state.rowMap.entries()) {
+      if (!visibleIds.has(id)) {
+        tr.remove();
+        state.rowMap.delete(id);
+      }
+    }
+
+    visible.forEach((node, idx) => {
+      let tr = state.rowMap.get(node.id);
+      if (!tr) {
+        tr = createNodeRow(node.id);
+        state.rowMap.set(node.id, tr);
+      }
+
+      const online = isOnline(node);
+      const nextClass = online ? "" : "is-offline";
+      if (tr.className !== nextClass) {
+        tr.className = nextClass;
+      }
+
+      const selected = state.selectedId === node.id ? "true" : "false";
+      if (tr.getAttribute("aria-selected") !== selected) {
+        tr.setAttribute("aria-selected", selected);
+      }
+
+      const cellHtmls = buildNodeCellHtmls(node);
+      const cells = tr.children;
+      for (let i = 0; i < 6; i++) {
+        if (tr._cellCache[i] !== cellHtmls[i]) {
+          cells[i].innerHTML = cellHtmls[i];
+          tr._cellCache[i] = cellHtmls[i];
+        }
+      }
+
+      const currentAtIdx = els.fleetTbody.children[idx];
+      if (currentAtIdx !== tr) {
+        els.fleetTbody.insertBefore(tr, currentAtIdx || null);
+      }
+    });
+  }
+
+  function triggerSweepScan() {
+    if (!els.inspScan) return;
+    els.inspScan.classList.remove("is-scanning");
+    void els.inspScan.offsetWidth;
+    els.inspScan.classList.add("is-scanning");
+  }
+
+  els.fleetTbody.addEventListener("click", (e) => {
+    const row = e.target.closest("tr[data-id]");
+    if (!row) return;
+    const id = row.getAttribute("data-id");
+    if (!id) return;
+    const changed = state.selectedId !== id;
+    state.selectedId = id;
+    els.removeForm.hidden = true;
+    render();
+    if (changed) {
+      triggerSweepScan();
+    }
+  });
+
+  // Tactical hard-angled SVG trend chart (Section 11.2)
+  function renderMultiLineChart(svgEl, series, lines, maxVal, formatLabel) {
+    const w = 420;
+    const h = 140;
+    const padL = 8;
+    const padR = 8;
+    const padT = 16;
+    const padB = 12;
+    const innerW = w - padL - padR;
+    const innerH = h - padT - padB;
+    const baseY = padT + innerH;
+
+    let svg = [0.25, 0.5, 0.75]
+      .map((r) => {
+        const y = (padT + innerH * r).toFixed(1);
+        return `<line x1="0" y1="${y}" x2="${w}" y2="${y}" stroke="var(--border-steel)" stroke-width="0.75" stroke-dasharray="2,2" />`;
+      })
+      .join("");
+
+    if (series.length > 0) {
+      svg += `<text x="8" y="12" fill="var(--ink-60)" font-size="10" font-family="var(--font-mono)">MAX // ${escapeHtml(
+        formatLabel(maxVal)
+      )}</text>`;
+    }
+
+    if (series.length >= 2) {
+      lines.forEach((line, lineIdx) => {
+        const coords = series.map((pt, idx) => {
+          const x = padL + (idx / (series.length - 1)) * innerW;
+          const ratio = maxVal > 0 ? Math.min(1, Math.max(0, line.get(pt) / maxVal)) : 0;
+          const y = padT + innerH * (1 - ratio);
+          return [x, y];
+        });
+
+        const ptsStr = coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+
+        // Deep navy area shading under the primary series
+        if (lineIdx === 0) {
+          const firstX = coords[0][0].toFixed(1);
+          const lastX = coords[coords.length - 1][0].toFixed(1);
+          svg += `<polygon fill="var(--deep-navy)" fill-opacity="0.34" points="${firstX},${baseY.toFixed(
+            1
+          )} ${ptsStr} ${lastX},${baseY.toFixed(1)}" />`;
+        }
+
+        // Hard-angled polyline
+        svg += `<polyline fill="none" stroke="${line.color}" stroke-width="1.5" stroke-linejoin="miter" points="${ptsStr}" />`;
+
+        // Vertical dashed reference line from latest point to X-axis
+        const last = coords[coords.length - 1];
+        if (lineIdx === 0) {
+          svg += `<line x1="${last[0].toFixed(1)}" y1="${last[1].toFixed(1)}" x2="${last[0].toFixed(
+            1
+          )}" y2="${baseY.toFixed(1)}" stroke="var(--ink-35)" stroke-width="1" stroke-dasharray="2,2" />`;
+        }
+
+        // Crisp 3x3 square white data markers on sparse vertices + latest point
+        const step = Math.max(1, Math.floor(coords.length / 10));
+        coords.forEach(([x, y], idx) => {
+          if (idx === coords.length - 1 || idx % step === 0) {
+            svg += `<rect x="${(x - 1.5).toFixed(1)}" y="${(y - 1.5).toFixed(
+              1
+            )}" width="3" height="3" fill="var(--ink-100)" />`;
+          }
+        });
+      });
+    }
+
+    svgEl.innerHTML = svg;
+  }
+
+  function renderInspector() {
+    const node = state.selectedId ? state.nodes.get(state.selectedId) : null;
+    if (!node) {
+      els.inspector.hidden = true;
+      els.workspace.classList.remove("has-inspector");
+      return;
+    }
+
+    els.inspector.hidden = false;
+    els.workspace.classList.add("has-inspector");
+
+    const online = isOnline(node);
+    els.inspDot.className = `status-diamond ${online ? "" : "offline"}`;
+    els.inspName.textContent = node.name;
+    els.inspGroup.textContent = node.group;
+    els.inspSub.textContent = `${node.id} · ${node.os} (${node.arch}) · ${
+      online ? "在线运行" : `离线 · 最后上报 ${formatAgo(node.last_seen)}`
+    }`;
+
+    const series = state.history.get(node.id) || [];
+    renderMultiLineChart(
+      els.chartCompute,
+      series,
+      [
+        { color: "var(--cyan)", get: (p) => p.cpu },
+        { color: "var(--orange)", get: (p) => p.mem_pct },
+      ],
+      100,
+      (v) => `${v}%`
+    );
+
+    const maxRate = Math.max(
+      1024,
+      ...series.map((p) => Math.max(p.rx_rate, p.tx_rate))
+    );
+    renderMultiLineChart(
+      els.chartNetwork,
+      series,
+      [
+        { color: "var(--cyan)", get: (p) => p.rx_rate },
+        { color: "var(--rhodes-blue)", get: (p) => p.tx_rate },
+      ],
+      maxRate,
+      (v) => formatRate(v)
+    );
+
+    const memPct = node.mem.total > 0 ? ((node.mem.used / node.mem.total) * 100).toFixed(1) : "0.0";
+    const diskPct = node.disk.total > 0 ? ((node.disk.used / node.disk.total) * 100).toFixed(1) : "0.0";
+    const swapText =
+      node.mem.swap_total > 0
+        ? `${formatBytes(node.mem.swap_used)} / ${formatBytes(node.mem.swap_total)}`
+        : "未启用";
+
+    const rxTotal = node.net?.rx_total || 0;
+    const txTotal = node.net?.tx_total || 0;
+
+    const specs = [
+      ["累计入站流量 (RX)", formatBytes(rxTotal)],
+      ["累计出站流量 (TX)", formatBytes(txTotal)],
+      ["节点总流量 (合计)", formatBytes(rxTotal + txTotal)],
+      ["实时网络速率", `↓ ${formatRate(node.net.rx_rate)} · ↑ ${formatRate(node.net.tx_rate)}`],
+      ["CPU 核心与使用率", `${node.cpu.cores} 核 · ${node.cpu.usage.toFixed(1)}%`],
+      ["系统负载 (1 / 5 / 15m)", node.cpu.load.map((v) => v.toFixed(2)).join(" / ")],
+      ["物理内存", `${formatBytes(node.mem.used)} / ${formatBytes(node.mem.total)} (${memPct}%)`],
+      ["Swap 交换区", swapText],
+      ["根分区磁盘", `${formatBytes(node.disk.used)} / ${formatBytes(node.disk.total)} (${diskPct}%)`],
+      ["TCP 活跃连接", String(node.tcp ? node.tcp.inuse : 0)],
+      ["持续运行时长", `${formatDuration(node.uptime)} · ${formatAgo(node.last_seen)}上报`],
+      ["节点唯一标识 (ID)", node.id],
+    ];
+
+    els.inspSpecs.innerHTML = specs
+      .map(
+        ([k, v]) =>
+          `<div class="spec-item"><dt>${escapeHtml(k)}</dt><dd class="mono">${escapeHtml(
+            v
+          )}</dd></div>`
+      )
+      .join("");
+  }
+
+  els.inspClose.addEventListener("click", () => {
+    state.selectedId = null;
+    els.removeForm.hidden = true;
+    render();
+  });
+
+  els.inspRemoveToggle.addEventListener("click", () => {
+    els.removeError.textContent = "请输入 INGEST_TOKEN 以确认删除该节点记录：";
+    els.removeForm.hidden = !els.removeForm.hidden;
+  });
+
+  els.removeCancel.addEventListener("click", () => {
+    els.removeForm.hidden = true;
+    els.ingestTokenInput.value = "";
+  });
+
+  els.removeForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!state.selectedId) return;
+    const token = els.ingestTokenInput.value.trim();
+    if (!token) return;
+
+    try {
+      const res = await fetch(`/api/nodes/${encodeURIComponent(state.selectedId)}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        els.removeError.textContent =
+          res.status === 401 ? "INGEST_TOKEN 无效，拒绝删除。" : `删除失败 (HTTP ${res.status})。`;
+        return;
+      }
+      state.nodes.delete(state.selectedId);
+      state.history.delete(state.selectedId);
+      state.selectedId = null;
+      els.ingestTokenInput.value = "";
+      els.removeForm.hidden = true;
+      render();
+    } catch {
+      els.removeError.textContent = "网络异常，删除失败。";
+    }
+  });
+
+  function render() {
+    renderAggregate();
+    renderGroupTabs();
+    renderTable();
+    renderInspector();
+  }
+
+  // Data hydration & WebSocket lifecycle
+  function applySnapshot(nodes, historyObj) {
+    state.nodes.clear();
+    state.history.clear();
+    for (const node of nodes || []) {
+      state.nodes.set(node.id, node);
+    }
+    for (const [id, points] of Object.entries(historyObj || {})) {
+      state.history.set(id, points.slice(-MAX_HISTORY));
+    }
+    if (state.selectedId && !state.nodes.has(state.selectedId)) {
+      state.selectedId = null;
+    }
+    render();
+  }
+
+  function applyUpdate(node, point) {
+    state.nodes.set(node.id, node);
+    let series = state.history.get(node.id);
+    if (!series) {
+      series = [];
+      state.history.set(node.id, series);
+    }
+    if (point) {
+      series.push(point);
+      if (series.length > MAX_HISTORY) {
+        series.splice(0, series.length - MAX_HISTORY);
+      }
+    }
+    render();
+  }
+
+  async function fetchSnapshotFallback() {
+    try {
+      const headers = {};
+      if (state.viewToken) {
+        headers.Authorization = `Bearer ${state.viewToken}`;
+      }
+      const res = await fetch("/api/nodes", { headers });
+      if (res.status === 401) {
+        setWsStatus("closed", "需要令牌 // LOCKED");
+        showAuthPrompt(true);
+        return false;
+      }
+      if (!res.ok) return false;
+      const data = await res.json();
+      showAuthPrompt(false);
+      applySnapshot(data.nodes, data.history);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function scheduleReconnect() {
+    if (state.reconnectTimer) return;
+    const delay = state.reconnectDelay;
+    state.reconnectDelay = Math.min(20000, state.reconnectDelay * 2);
+    state.reconnectTimer = setTimeout(() => {
+      state.reconnectTimer = null;
+      connectWebSocket();
+    }, delay);
+  }
+
+  function stopHeartbeat() {
+    if (state.heartbeatTimer) {
+      clearInterval(state.heartbeatTimer);
+      state.heartbeatTimer = null;
+    }
+  }
+
+  async function connectWebSocket() {
+    if (state.reconnectTimer) {
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+    }
+
+    const prevWs = state.ws;
+    state.ws = null;
+    if (prevWs) {
+      try {
+        prevWs.close();
+      } catch {
+        // Ignore
+      }
+    }
+    stopHeartbeat();
+    setWsStatus("connecting", "连接中 // SYNC");
+
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${proto}//${window.location.host}/api/ws`;
+    const protocols = state.viewToken
+      ? ["pulse-v1", `bearer.${encodeBase64Url(state.viewToken)}`]
+      : ["pulse-v1"];
+
+    let ws;
+    try {
+      ws = new WebSocket(wsUrl, protocols);
+    } catch {
+      setWsStatus("closed", "连接断开 // OFFLINE");
+      await fetchSnapshotFallback();
+      scheduleReconnect();
+      return;
+    }
+
+    state.ws = ws;
+
+    ws.addEventListener("open", () => {
+      if (state.ws !== ws) return;
+      state.reconnectDelay = 1000;
+      setWsStatus("open", "实时连接 // LIVE");
+      showAuthPrompt(false);
+      state.heartbeatTimer = setInterval(() => {
+        if (state.ws === ws && ws.readyState === WebSocket.OPEN) {
+          ws.send("ping");
+        }
+      }, HEARTBEAT_MS);
+    });
+
+    ws.addEventListener("message", (event) => {
+      if (state.ws !== ws) return;
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg.type === "snapshot") {
+          applySnapshot(msg.nodes, msg.history);
+        } else if (msg.type === "update") {
+          applyUpdate(msg.node, msg.point);
+        } else if (msg.type === "remove") {
+          state.nodes.delete(msg.id);
+          state.history.delete(msg.id);
+          if (state.selectedId === msg.id) state.selectedId = null;
+          render();
+        }
+      } catch {
+        // Ignore malformed frame
+      }
+    });
+
+    ws.addEventListener("close", async () => {
+      if (state.ws !== ws) return;
+      state.ws = null;
+      stopHeartbeat();
+      setWsStatus("closed", "重连中 // RETRY");
+      const ok = await fetchSnapshotFallback();
+      if (ok || !state.needsAuth) {
+        scheduleReconnect();
+      }
+    });
+
+    ws.addEventListener("error", () => {
+      // Handled by close listener
+    });
+  }
+
+  // Keep relative offline timestamps & durations fresh every 2s
+  setInterval(() => {
+    if (state.nodes.size > 0) {
+      render();
+    }
+  }, 2000);
+
+  connectWebSocket();
+})();

@@ -1,0 +1,16 @@
+name = "pulse-monitor"
+main = "src/index.ts"
+compatibility_date = "2025-04-01"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+[durable_objects]
+bindings = [
+  { name = "MONITOR_HUB", class_name = "MonitorHub" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MonitorHub"]

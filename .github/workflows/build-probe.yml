@@ -1,0 +1,123 @@
+name: Build Static Probe Binaries & Verify Panel
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify-panel:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: panel
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: panel/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Run unit tests
+        run: npm test
+
+  build-probe:
+    runs-on: ${{ matrix.runner }}
+    needs: verify-panel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            asset: pulse-probe-linux-amd64
+          - runner: ubuntu-24.04-arm
+            asset: pulse-probe-linux-arm64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build static musl binary inside Alpine toolchain
+        run: |
+          docker run --rm \
+            -v "$PWD/probe:/src" \
+            -w /src \
+            -e CARGO_HOME=/tmp/cargo \
+            -e RUSTFLAGS="-C target-feature=+crt-static" \
+            rust:1-alpine \
+            sh -ec "apk add --no-cache build-base && cargo build --release && chown -R $(id -u):$(id -g) target"
+          cp "probe/target/release/pulse-probe" "${{ matrix.asset }}"
+          chmod +x "${{ matrix.asset }}"
+
+      - name: Verify static linking and smoke-test binary
+        run: |
+          ls -lh "${{ matrix.asset }}"
+          file "${{ matrix.asset }}"
+          if readelf -l "${{ matrix.asset }}" | grep -q INTERP; then
+            echo "Error: binary is dynamically linked!" >&2
+            exit 1
+          fi
+          ./"${{ matrix.asset }}" --version
+          ./"${{ matrix.asset }}" --print | python3 -m json.tool
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
+  publish-release:
+    runs-on: ubuntu-24.04
+    needs: [verify-panel, build-probe]
+    if: github.event_name != 'pull_request'
+    steps:
+      - name: Download built binaries
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        run: |
+          chmod +x pulse-probe-linux-*
+          sha256sum pulse-probe-linux-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload combined release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulse-probe-binaries
+          path: |
+            pulse-probe-linux-amd64
+            pulse-probe-linux-arm64
+            SHA256SUMS.txt
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
+          name: ${{ github.ref_type == 'tag' && github.ref_name || 'Latest Probe Binaries' }}
+          make_latest: true
+          files: |
+            pulse-probe-linux-amd64
+            pulse-probe-linux-arm64
+            SHA256SUMS.txt
