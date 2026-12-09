@@ -661,6 +661,18 @@ body {
   color: var(--cyan);
 }
 
+.theme-banner {
+  margin-top: 14px;
+  padding: 10px 16px;
+  border-color: var(--orange);
+  background: rgba(255, 107, 0, 0.1);
+}
+
+.theme-banner-msg {
+  font-size: 12px;
+  color: var(--orange);
+}
+
 .setup-banner {
   margin-top: 14px;
   padding: 12px 16px;
@@ -1903,6 +1915,15 @@ body {
 
 :root[data-theme="daylight"] .reload-msg {
   color: #1d4ed8;
+}
+
+:root[data-theme="daylight"] .theme-banner {
+  background: #fff7ed;
+  border-color: #fb923c;
+}
+
+:root[data-theme="daylight"] .theme-banner-msg {
+  color: #c84b00;
 }
 
 :root[data-theme="daylight"] .setup-banner {

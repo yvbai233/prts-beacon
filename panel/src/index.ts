@@ -563,6 +563,15 @@ export default {
           body: request.body,
         })
       );
+      if (res.status === 404) {
+        await res.body?.cancel();
+        return withApiSecurityHeaders(
+          Response.json(
+            { error: "Panel backend is still updating; retry shortly" },
+            { status: 503 }
+          )
+        );
+      }
       return withApiSecurityHeaders(res);
     }
 

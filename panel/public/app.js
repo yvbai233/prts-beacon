@@ -32,6 +32,8 @@
     search: "",
     theme: VALID_THEMES.has(domTheme) ? domTheme : "prts",
     themeSeq: 0,
+    themeSaving: 0,
+    themeBannerTimer: null,
     viewToken: localStorage.getItem("pulse_view_token") || "",
     ws: null,
     reconnectDelay: 1000,
@@ -54,6 +56,8 @@
     tokenBtn: document.getElementById("token-btn"),
     reloadBanner: document.getElementById("reload-banner"),
     reloadMsg: document.getElementById("reload-msg"),
+    themeBanner: document.getElementById("theme-banner"),
+    themeBannerMsg: document.getElementById("theme-banner-msg"),
     setupBanner: document.getElementById("setup-banner"),
     updatePanel: document.getElementById("update-panel"),
     updateRefreshBtn: document.getElementById("update-refresh-btn"),
@@ -509,6 +513,27 @@
     });
   }
 
+  function showThemeNotice(message) {
+    if (state.themeBannerTimer) {
+      clearTimeout(state.themeBannerTimer);
+      state.themeBannerTimer = null;
+    }
+    if (!els.themeBanner || !els.themeBannerMsg) return;
+    if (!message) {
+      els.themeBanner.hidden = true;
+      els.themeBannerMsg.textContent = "";
+      return;
+    }
+    els.themeBannerMsg.textContent = message;
+    els.themeBanner.hidden = false;
+    state.themeBannerTimer = setTimeout(() => {
+      state.themeBannerTimer = null;
+      if (els.themeBanner) {
+        els.themeBanner.hidden = true;
+      }
+    }, 5000);
+  }
+
   function applyTheme(themeName) {
     const resolved = VALID_THEMES.has(themeName) ? themeName : "prts";
     state.theme = resolved;
@@ -530,6 +555,8 @@
     if (!VALID_THEMES.has(nextTheme) || nextTheme === state.theme) return;
     const prevTheme = state.theme;
     const seq = ++state.themeSeq;
+    state.themeSaving++;
+    showThemeNotice("");
     applyTheme(nextTheme);
 
     try {
@@ -546,10 +573,20 @@
       if (res.status === 401) {
         applyTheme(prevTheme);
         showAuthPrompt(true);
+        showThemeNotice("[THEME_SYNC] 需要访问令牌 (VIEW_TOKEN) 才能保存云端主题，已恢复原主题。");
+        return;
+      }
+      if (res.status === 503) {
+        applyTheme(prevTheme);
+        showThemeNotice("[THEME_SYNC] 云端后端正在切换新版本，请稍候再试，已恢复原主题。");
         return;
       }
       if (!res.ok) {
+        const errData = await res.json().catch(() => null);
         applyTheme(prevTheme);
+        showThemeNotice(
+          `[THEME_SYNC] 主题保存失败 (${errData?.error || `HTTP ${res.status}`})，已恢复原主题。`
+        );
         return;
       }
       const data = await res.json().catch(() => null);
@@ -559,7 +596,10 @@
     } catch {
       if (seq === state.themeSeq) {
         applyTheme(prevTheme);
+        showThemeNotice("[THEME_SYNC] 无法连接到面板服务端，主题未能保存，已恢复原主题。");
       }
+    } finally {
+      state.themeSaving = Math.max(0, state.themeSaving - 1);
     }
   }
 
@@ -1362,7 +1402,7 @@
   // Data hydration & WebSocket lifecycle
   function applySnapshot(nodes, historyObj, panelVersion, theme) {
     checkPanelHotReload(panelVersion);
-    if (theme && VALID_THEMES.has(theme)) {
+    if (state.themeSaving === 0 && theme && VALID_THEMES.has(theme)) {
       state.themeSeq++;
       applyTheme(theme);
     }
@@ -1491,7 +1531,7 @@
         if (msg.type === "snapshot") {
           applySnapshot(msg.nodes, msg.history, msg.panel_version, msg.theme);
         } else if (msg.type === "theme") {
-          if (msg.theme && VALID_THEMES.has(msg.theme)) {
+          if (state.themeSaving === 0 && msg.theme && VALID_THEMES.has(msg.theme)) {
             state.themeSeq++;
             applyTheme(msg.theme);
           }
