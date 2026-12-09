@@ -769,6 +769,12 @@ body {
   flex: 1 1 auto;
 }
 
+.deploy-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .deploy-check {
   display: inline-flex;
   align-items: center;

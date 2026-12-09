@@ -10,7 +10,15 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_UPDATE_REPO: &str = "yvbai233/prts-beacon";
 pub const DEFAULT_UPDATE_INTERVAL_SECS: u64 = 21600;
+pub const DEFAULT_CN_PROXIES: &[&str] = &[
+    "https://ghfast.top",
+    "https://gh-proxy.com",
+    "https://gh-proxy.org",
+    "https://wget.la",
+];
 
+const MAX_GEO_BYTES: usize = 4096;
+const MAX_RELEASE_JSON_BYTES: usize = 128 * 1024;
 const MAX_CHECKSUMS_BYTES: usize = 64 * 1024;
 const MAX_BINARY_BYTES: usize = 16 * 1024 * 1024;
 
@@ -155,6 +163,174 @@ fn compress(state: &mut [u32; 8], block: &[u8]) {
 pub enum UpdateOutcome {
     UpToDate(String),
     Updated { version: String, exe_path: PathBuf },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProxyPolicy {
+    Auto,
+    ForceMirrors,
+    DirectOnly,
+    Custom(String),
+}
+
+pub fn normalize_proxy_prefix(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return None;
+    }
+    if trimmed.len() > 256 {
+        return None;
+    }
+    if trimmed
+        .bytes()
+        .any(|b| b <= 0x20 || b == 0x7f || b == b'\'' || b == b'"')
+    {
+        return None;
+    }
+    let rest = trimmed.split_once("://")?.1;
+    if rest.is_empty() {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+pub fn parse_proxy_policy(
+    proxy_raw: Option<&str>,
+    cn_raw: Option<&str>,
+) -> Result<ProxyPolicy, String> {
+    if let Some(raw) = proxy_raw.map(str::trim).filter(|s| !s.is_empty()) {
+        match raw.to_ascii_lowercase().as_str() {
+            "auto" => {}
+            "none" | "direct" | "off" => return Ok(ProxyPolicy::DirectOnly),
+            _ => {
+                let normalized = normalize_proxy_prefix(raw).ok_or_else(|| {
+                    format!(
+                        "invalid update proxy URL '{raw}' (expected http(s)://..., 'auto', or 'none')"
+                    )
+                })?;
+                return Ok(ProxyPolicy::Custom(normalized));
+            }
+        }
+    }
+
+    if let Some(raw) = cn_raw.map(str::trim).filter(|s| !s.is_empty()) {
+        match raw.to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => return Ok(ProxyPolicy::ForceMirrors),
+            "0" | "false" | "no" | "off" => return Ok(ProxyPolicy::DirectOnly),
+            "auto" => {}
+            _ => {
+                return Err(format!(
+                    "invalid CN value '{raw}' (expected true, false, or auto)"
+                ));
+            }
+        }
+    }
+
+    Ok(ProxyPolicy::Auto)
+}
+
+pub fn build_source_list(policy: &ProxyPolicy, detected_cn: Option<bool>) -> Vec<Option<String>> {
+    let mirrors = || DEFAULT_CN_PROXIES.iter().map(|s| Some((*s).to_string()));
+    match policy {
+        ProxyPolicy::DirectOnly => vec![None],
+        ProxyPolicy::Custom(prefix) => vec![Some(prefix.clone())],
+        ProxyPolicy::ForceMirrors => {
+            let mut list: Vec<Option<String>> = mirrors().collect();
+            list.push(None);
+            list
+        }
+        ProxyPolicy::Auto => match detected_cn {
+            Some(true) => {
+                let mut list: Vec<Option<String>> = mirrors().collect();
+                list.push(None);
+                list
+            }
+            Some(false) => vec![None],
+            None => {
+                let mut list = vec![None];
+                list.extend(mirrors());
+                list
+            }
+        },
+    }
+}
+
+pub fn format_github_url(proxy: Option<&str>, github_url: &str) -> String {
+    match proxy {
+        Some(prefix) => format!("{prefix}/{github_url}"),
+        None => github_url.to_string(),
+    }
+}
+
+fn source_label(proxy: Option<&str>) -> &str {
+    proxy.unwrap_or("github.com")
+}
+
+pub fn parse_trace_loc(body: &str) -> Option<String> {
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if let Some(val) = trimmed.strip_prefix("loc=") {
+            let code = val.trim().to_ascii_uppercase();
+            if code.len() == 2 && code.bytes().all(|b| b.is_ascii_alphabetic()) && code != "XX" {
+                return Some(code);
+            }
+        }
+    }
+    None
+}
+
+pub fn parse_ipinfo_country(body: &str) -> Option<String> {
+    let code = body.trim().to_ascii_uppercase();
+    if code.len() == 2 && code.bytes().all(|b| b.is_ascii_alphabetic()) && code != "XX" {
+        Some(code)
+    } else {
+        None
+    }
+}
+
+pub fn parse_ipip_is_mainland_cn(body: &str) -> Option<bool> {
+    if !body.contains("来自于") {
+        return None;
+    }
+    if body.contains("中国") {
+        if body.contains("香港")
+            || body.contains("澳门")
+            || body.contains("澳門")
+            || body.contains("台湾")
+            || body.contains("台灣")
+        {
+            Some(false)
+        } else {
+            Some(true)
+        }
+    } else {
+        Some(false)
+    }
+}
+
+pub fn extract_tag_from_release_json(body: &str) -> Option<String> {
+    let key = "\"tag_name\"";
+    let mut rest = body;
+    while let Some(idx) = rest.find(key) {
+        let after_key = &rest[idx + key.len()..];
+        let trimmed = after_key.trim_start();
+        if let Some(after_colon) = trimmed.strip_prefix(':') {
+            let after_ws = after_colon.trim_start();
+            if let Some(after_quote) = after_ws.strip_prefix('"') {
+                if let Some(end_quote) = after_quote.find('"') {
+                    let candidate = after_quote[..end_quote].trim();
+                    if !candidate.is_empty()
+                        && !candidate.contains('\\')
+                        && parse_semver(candidate).is_some()
+                    {
+                        return Some(candidate.to_string());
+                    }
+                }
+            }
+        }
+        rest = after_key;
+    }
+    None
 }
 
 pub fn is_valid_repo(repo: &str) -> bool {
@@ -343,62 +519,135 @@ fn smoke_test_binary(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn check_and_install(repo: &str, current_version: &str) -> Result<UpdateOutcome, String> {
-    let clean_repo = repo.trim();
-    if !is_valid_repo(clean_repo) {
-        return Err(format!("invalid update repo slug: {clean_repo}"));
+fn fetch_short_text(agent: &ureq::Agent, url: &str, max_bytes: usize) -> Option<String> {
+    let resp = agent.get(url).call().ok()?;
+    if resp.status() != 200 {
+        return None;
     }
+    let mut buf = Vec::with_capacity(max_bytes.min(1024));
+    resp.into_reader()
+        .take(max_bytes as u64)
+        .read_to_end(&mut buf)
+        .ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
 
-    let asset = asset_for_arch()
-        .ok_or_else(|| format!("unsupported architecture for self-update: {}", std::env::consts::ARCH))?;
-
-    let ua = concat!("pulse-probe/", env!("CARGO_PKG_VERSION"));
-
-    let no_redir = ureq::AgentBuilder::new()
+fn detect_is_china_mainland(ua: &str) -> Option<bool> {
+    let geo_agent = ureq::AgentBuilder::new()
         .user_agent(ua)
-        .redirects(0)
-        .timeout_connect(Duration::from_secs(5))
-        .timeout_read(Duration::from_secs(10))
+        .redirects(3)
+        .timeout_connect(Duration::from_secs(3))
+        .timeout_read(Duration::from_secs(4))
         .build();
 
-    let latest_url = format!("https://github.com/{clean_repo}/releases/latest");
-    let latest_resp = match no_redir.get(&latest_url).call() {
-        Ok(r) => r,
-        Err(ureq::Error::Status(_, r)) => r,
-        Err(e) => return Err(format!("failed to check latest release: {e}")),
+    for trace_url in [
+        "https://www.cloudflare-cn.com/cdn-cgi/trace",
+        "https://cloudflare.com/cdn-cgi/trace",
+    ] {
+        if let Some(body) = fetch_short_text(&geo_agent, trace_url, MAX_GEO_BYTES) {
+            if let Some(code) = parse_trace_loc(&body) {
+                return Some(code == "CN");
+            }
+        }
+    }
+
+    if let Some(body) = fetch_short_text(&geo_agent, "https://ipinfo.io/country", MAX_GEO_BYTES) {
+        if let Some(code) = parse_ipinfo_country(&body) {
+            return Some(code == "CN");
+        }
+    }
+
+    if let Some(body) = fetch_short_text(
+        &geo_agent,
+        "https://www.qualcomm.cn/cdn-cgi/trace",
+        MAX_GEO_BYTES,
+    ) {
+        if let Some(code) = parse_trace_loc(&body) {
+            return Some(code == "CN");
+        }
+    }
+
+    if let Some(body) = fetch_short_text(&geo_agent, "https://myip.ipip.net", MAX_GEO_BYTES) {
+        if let Some(is_cn) = parse_ipip_is_mainland_cn(&body) {
+            return Some(is_cn);
+        }
+    }
+
+    None
+}
+
+fn resolve_latest_tag_from_source(
+    no_redir: &ureq::Agent,
+    api_agent: &ureq::Agent,
+    repo: &str,
+    proxy: Option<&str>,
+) -> Result<String, String> {
+    let latest_url = format_github_url(
+        proxy,
+        &format!("https://github.com/{repo}/releases/latest"),
+    );
+    let redirect_err = match no_redir.get(&latest_url).call() {
+        Ok(resp) | Err(ureq::Error::Status(_, resp)) => {
+            let status = resp.status();
+            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                if let Some(loc) = resp.header("location") {
+                    if let Some(tag) = extract_tag_from_location(loc) {
+                        if parse_semver(tag.trim_start_matches(['v', 'V'])).is_some() {
+                            return Ok(tag);
+                        }
+                        format!("ignoring non-semver release tag '{tag}'")
+                    } else {
+                        format!("cannot extract release tag from Location '{loc}'")
+                    }
+                } else {
+                    "missing Location header on releases/latest redirect".to_string()
+                }
+            } else {
+                format!("unexpected status {status} from {latest_url}")
+            }
+        }
+        Err(e) => format!("request error on {latest_url}: {e}"),
     };
 
-    let status = latest_resp.status();
-    if !matches!(status, 301 | 302 | 303 | 307 | 308) {
-        return Err(format!("unexpected status {status} from {latest_url}"));
+    // Fallback for proxies that do not forward /releases/latest 302 redirects
+    // (e.g. gh-proxy.com / gh-proxy.org / wget.la) but do proxy api.github.com.
+    let api_url = format_github_url(
+        proxy,
+        &format!("https://api.github.com/repos/{repo}/releases/latest"),
+    );
+    let api_resp = api_agent
+        .get(&api_url)
+        .set("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| format!("{redirect_err}; API fallback failed: {e}"))?;
+    let mut buf = Vec::with_capacity(4096);
+    api_resp
+        .into_reader()
+        .take(MAX_RELEASE_JSON_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("{redirect_err}; API read failed: {e}"))?;
+    if buf.len() > MAX_RELEASE_JSON_BYTES {
+        return Err(format!("{redirect_err}; API response exceeds size limit"));
     }
-    let location = latest_resp
-        .header("location")
-        .ok_or_else(|| "missing Location header on releases/latest redirect".to_string())?;
-    let tag = extract_tag_from_location(location)
-        .ok_or_else(|| format!("cannot extract release tag from Location '{location}'"))?;
-    let remote_ver = tag.trim_start_matches(['v', 'V']);
+    let json_text = String::from_utf8_lossy(&buf);
+    extract_tag_from_release_json(&json_text)
+        .ok_or_else(|| format!("{redirect_err}; API fallback returned no valid semver tag_name"))
+}
 
-    if parse_semver(remote_ver).is_none() {
-        return Err(format!("ignoring non-semver release tag '{tag}'"));
-    }
-    if !is_newer_version(current_version, remote_ver) {
-        return Ok(UpdateOutcome::UpToDate(remote_ver.to_string()));
-    }
+fn download_and_verify_from_source(
+    dl_agent: &ureq::Agent,
+    repo: &str,
+    tag: &str,
+    asset: &str,
+    proxy: Option<&str>,
+    tmp_path: &Path,
+) -> Result<(), String> {
+    let _ = fs::remove_file(tmp_path);
 
-    let exe_path = resolve_current_exe()?;
-    let parent_dir = exe_path
-        .parent()
-        .ok_or_else(|| "cannot resolve executable parent directory".to_string())?;
-
-    let dl_agent = ureq::AgentBuilder::new()
-        .user_agent(ua)
-        .redirects(5)
-        .timeout_connect(Duration::from_secs(10))
-        .timeout_read(Duration::from_secs(30))
-        .build();
-
-    let sums_url = format!("https://github.com/{clean_repo}/releases/download/{tag}/SHA256SUMS.txt");
+    let sums_url = format_github_url(
+        proxy,
+        &format!("https://github.com/{repo}/releases/download/{tag}/SHA256SUMS.txt"),
+    );
     let sums_resp = dl_agent
         .get(&sums_url)
         .call()
@@ -416,11 +665,10 @@ pub fn check_and_install(repo: &str, current_version: &str) -> Result<UpdateOutc
     let expected_sha = parse_sha256_for_asset(&sums_txt, asset)
         .ok_or_else(|| format!("SHA-256 entry for {asset} not found in SHA256SUMS.txt"))?;
 
-    let tmp_path = parent_dir.join(format!(".pulse-probe.update.{}.tmp", std::process::id()));
-    let _ = fs::remove_file(&tmp_path);
-    let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
-
-    let asset_url = format!("https://github.com/{clean_repo}/releases/download/{tag}/{asset}");
+    let asset_url = format_github_url(
+        proxy,
+        &format!("https://github.com/{repo}/releases/download/{tag}/{asset}"),
+    );
     let asset_resp = dl_agent
         .get(&asset_url)
         .call()
@@ -428,8 +676,8 @@ pub fn check_and_install(repo: &str, current_version: &str) -> Result<UpdateOutc
 
     let computed_sha = {
         let mut reader = asset_resp.into_reader();
-        let mut file =
-            File::create(&tmp_path).map_err(|e| format!("cannot create {}: {e}", tmp_path.display()))?;
+        let mut file = File::create(tmp_path)
+            .map_err(|e| format!("cannot create {}: {e}", tmp_path.display()))?;
         let mut hasher = Sha256::new();
         let mut chunk = [0u8; 16384];
         let mut total_bytes: usize = 0;
@@ -470,10 +718,141 @@ pub fn check_and_install(repo: &str, current_version: &str) -> Result<UpdateOutc
         ));
     }
 
-    fs::set_permissions(&tmp_path, Permissions::from_mode(0o755))
+    fs::set_permissions(tmp_path, Permissions::from_mode(0o755))
         .map_err(|e| format!("chmod failed: {e}"))?;
 
-    smoke_test_binary(&tmp_path)?;
+    smoke_test_binary(tmp_path)?;
+    Ok(())
+}
+
+pub fn check_and_install(
+    repo: &str,
+    current_version: &str,
+    policy: &ProxyPolicy,
+    cached_cn: &mut Option<bool>,
+) -> Result<UpdateOutcome, String> {
+    let clean_repo = repo.trim();
+    if !is_valid_repo(clean_repo) {
+        return Err(format!("invalid update repo slug: {clean_repo}"));
+    }
+
+    let asset = asset_for_arch().ok_or_else(|| {
+        format!(
+            "unsupported architecture for self-update: {}",
+            std::env::consts::ARCH
+        )
+    })?;
+
+    let ua = concat!("pulse-probe/", env!("CARGO_PKG_VERSION"));
+
+    let detected_cn = match policy {
+        ProxyPolicy::Auto => {
+            if cached_cn.is_none() {
+                *cached_cn = detect_is_china_mainland(ua);
+                if matches!(*cached_cn, Some(true)) {
+                    eprintln!(
+                        "pulse-probe: updater detected China Mainland region, enabling GitHub mirror fallback"
+                    );
+                }
+            }
+            *cached_cn
+        }
+        _ => None,
+    };
+
+    let sources = build_source_list(policy, detected_cn);
+
+    let no_redir = ureq::AgentBuilder::new()
+        .user_agent(ua)
+        .redirects(0)
+        .timeout_connect(Duration::from_secs(5))
+        .timeout_read(Duration::from_secs(10))
+        .build();
+
+    let api_agent = ureq::AgentBuilder::new()
+        .user_agent(ua)
+        .redirects(3)
+        .timeout_connect(Duration::from_secs(5))
+        .timeout_read(Duration::from_secs(10))
+        .build();
+
+    let mut resolved: Option<(usize, String)> = None;
+    let mut last_tag_err = String::new();
+    for (idx, src) in sources.iter().enumerate() {
+        match resolve_latest_tag_from_source(&no_redir, &api_agent, clean_repo, src.as_deref()) {
+            Ok(tag) => {
+                resolved = Some((idx, tag));
+                break;
+            }
+            Err(err) => {
+                if sources.len() > 1 {
+                    eprintln!(
+                        "pulse-probe: release check via {} failed ({err})",
+                        source_label(src.as_deref())
+                    );
+                }
+                last_tag_err = err;
+            }
+        }
+    }
+
+    let Some((preferred_idx, tag)) = resolved else {
+        return Err(format!("failed to check latest release: {last_tag_err}"));
+    };
+
+    let remote_ver = tag.trim_start_matches(['v', 'V']);
+    if parse_semver(remote_ver).is_none() {
+        return Err(format!("ignoring non-semver release tag '{tag}'"));
+    }
+    if !is_newer_version(current_version, remote_ver) {
+        return Ok(UpdateOutcome::UpToDate(remote_ver.to_string()));
+    }
+
+    let exe_path = resolve_current_exe()?;
+    let parent_dir = exe_path
+        .parent()
+        .ok_or_else(|| "cannot resolve executable parent directory".to_string())?;
+
+    let dl_agent = ureq::AgentBuilder::new()
+        .user_agent(ua)
+        .redirects(5)
+        .timeout_connect(Duration::from_secs(10))
+        .timeout_read(Duration::from_secs(30))
+        .build();
+
+    let tmp_path = parent_dir.join(format!(".pulse-probe.update.{}.tmp", std::process::id()));
+    let _ = fs::remove_file(&tmp_path);
+    let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
+
+    let mut downloaded = false;
+    let mut last_dl_err = String::new();
+    for offset in 0..sources.len() {
+        let idx = (preferred_idx + offset) % sources.len();
+        let src = sources[idx].as_deref();
+        match download_and_verify_from_source(&dl_agent, clean_repo, &tag, asset, src, &tmp_path) {
+            Ok(()) => {
+                if let Some(proxy) = src {
+                    eprintln!("pulse-probe: verified v{remote_ver} binary via {proxy}");
+                }
+                downloaded = true;
+                break;
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&tmp_path);
+                if sources.len() > 1 {
+                    eprintln!(
+                        "pulse-probe: update download via {} failed ({err})",
+                        source_label(src)
+                    );
+                }
+                last_dl_err = err;
+            }
+        }
+    }
+
+    if !downloaded {
+        return Err(format!("failed to download verified {asset}: {last_dl_err}"));
+    }
 
     fs::rename(&tmp_path, &exe_path)
         .map_err(|e| format!("failed replacing {}: {e}", exe_path.display()))?;
@@ -564,6 +943,10 @@ mod tests {
             Some("v1.1.0".to_string())
         );
         assert_eq!(
+            extract_tag_from_location("/https://github.com/yvbai233/prts-beacon/releases/tag/v1.2.0"),
+            Some("v1.2.0".to_string())
+        );
+        assert_eq!(
             extract_tag_from_location("/owner/repo/releases/tag/v2.0.0?foo=1"),
             Some("v2.0.0".to_string())
         );
@@ -589,5 +972,123 @@ mod tests {
         assert!(!is_valid_repo("a/b/c"));
         assert!(!is_valid_repo("../bad"));
         assert!(!is_valid_repo("a/b?x=1"));
+    }
+
+    #[test]
+    fn test_proxy_policy_and_source_list() {
+        assert_eq!(
+            normalize_proxy_prefix("https://ghfast.top///"),
+            Some("https://ghfast.top".to_string())
+        );
+        assert_eq!(
+            normalize_proxy_prefix("https://My.Proxy/Path/"),
+            Some("https://My.Proxy/Path".to_string())
+        );
+        assert_eq!(normalize_proxy_prefix("ftp://bad.test"), None);
+        assert_eq!(normalize_proxy_prefix("https:///"), None);
+        assert_eq!(normalize_proxy_prefix("https://bad host.test"), None);
+        assert_eq!(normalize_proxy_prefix("https://bad'quote.test"), None);
+
+        assert_eq!(parse_proxy_policy(None, None), Ok(ProxyPolicy::Auto));
+        assert_eq!(
+            parse_proxy_policy(Some("none"), Some("true")),
+            Ok(ProxyPolicy::DirectOnly)
+        );
+        assert_eq!(
+            parse_proxy_policy(Some("https://My.Proxy/Path/"), Some("false")),
+            Ok(ProxyPolicy::Custom("https://My.Proxy/Path".to_string()))
+        );
+        assert_eq!(
+            parse_proxy_policy(Some("auto"), Some("true")),
+            Ok(ProxyPolicy::ForceMirrors)
+        );
+        assert_eq!(
+            parse_proxy_policy(None, Some("false")),
+            Ok(ProxyPolicy::DirectOnly)
+        );
+        assert!(parse_proxy_policy(Some("not-a-url"), None).is_err());
+        assert!(parse_proxy_policy(None, Some("maybe")).is_err());
+
+        let cn_sources = build_source_list(&ProxyPolicy::Auto, Some(true));
+        assert_eq!(cn_sources.len(), DEFAULT_CN_PROXIES.len() + 1);
+        assert_eq!(cn_sources.first().unwrap().as_deref(), Some("https://ghfast.top"));
+        assert_eq!(cn_sources.last().unwrap(), &None);
+
+        assert_eq!(
+            build_source_list(&ProxyPolicy::Auto, Some(false)),
+            vec![None]
+        );
+
+        let unknown_sources = build_source_list(&ProxyPolicy::Auto, None);
+        assert_eq!(unknown_sources.len(), DEFAULT_CN_PROXIES.len() + 1);
+        assert_eq!(unknown_sources.first().unwrap(), &None);
+        assert_eq!(unknown_sources[1].as_deref(), Some("https://ghfast.top"));
+
+        assert_eq!(
+            build_source_list(&ProxyPolicy::Custom("https://p.test".to_string()), Some(true)),
+            vec![Some("https://p.test".to_string())]
+        );
+        assert_eq!(
+            format_github_url(Some("https://ghfast.top"), "https://github.com/a/b"),
+            "https://ghfast.top/https://github.com/a/b"
+        );
+        assert_eq!(
+            format_github_url(None, "https://github.com/a/b"),
+            "https://github.com/a/b"
+        );
+    }
+
+    #[test]
+    fn test_geo_parsers_and_release_json_tag() {
+        assert_eq!(
+            parse_trace_loc("fl=1\r\nloc=cn\r\ncolo=TNA\r\n"),
+            Some("CN".to_string())
+        );
+        assert_eq!(parse_trace_loc("loc=HK\n"), Some("HK".to_string()));
+        assert_eq!(parse_trace_loc("loc=XX\n"), None);
+        assert_eq!(parse_trace_loc("loc=T1\n"), None);
+
+        assert_eq!(parse_ipinfo_country("CN\r\n"), Some("CN".to_string()));
+        assert_eq!(parse_ipinfo_country("SG\n"), Some("SG".to_string()));
+        assert_eq!(parse_ipinfo_country("XX"), None);
+        assert_eq!(parse_ipinfo_country("<html>err</html>"), None);
+
+        assert_eq!(
+            parse_ipip_is_mainland_cn("当前 IP：1.2.3.4  来自于：中国 广东 深圳  电信"),
+            Some(true)
+        );
+        assert_eq!(
+            parse_ipip_is_mainland_cn("当前 IP：1.2.3.4  来自于：中国 香港  电讯盈科"),
+            Some(false)
+        );
+        assert_eq!(
+            parse_ipip_is_mainland_cn("当前 IP：1.2.3.4  来自于：中国 澳门  CTM"),
+            Some(false)
+        );
+        assert_eq!(
+            parse_ipip_is_mainland_cn("当前 IP：1.2.3.4  来自于：中国 台湾  中华电信"),
+            Some(false)
+        );
+        assert_eq!(
+            parse_ipip_is_mainland_cn("当前 IP：1.2.3.4  来自于：新加坡 新加坡"),
+            Some(false)
+        );
+        assert_eq!(
+            parse_ipip_is_mainland_cn("<html>Your IP is blocked</html>"),
+            None
+        );
+
+        assert_eq!(
+            extract_tag_from_release_json("{\"id\":1,\"tag_name\" : \"v1.3.0\",\"draft\":false}"),
+            Some("v1.3.0".to_string())
+        );
+        assert_eq!(
+            extract_tag_from_release_json("{\"tag_name\":\"v1.3.0-rc1\"}"),
+            None
+        );
+        assert_eq!(
+            extract_tag_from_release_json("{\"note\":\"mentions \\\"tag_name\\\"\",\"tag_name\":\"v2.0.1\"}"),
+            Some("v2.0.1".to_string())
+        );
     }
 }

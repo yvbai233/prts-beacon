@@ -91,7 +91,7 @@
               type="button"
               title="查看面板与探针版本状态及推送更新"
             >
-              v1.2.0
+              v1.3.0
             </button>
             <button id="token-btn" class="btn btn-ghost" type="button" hidden>
               设置访问令牌
@@ -223,7 +223,7 @@
         <div class="update-grid">
           <div class="update-card">
             <div class="update-card-label mono">PANEL_RUNTIME // 面板版本</div>
-            <div id="update-panel-status" class="update-meta-row mono">当前 v1.2.0 · 检测中...</div>
+            <div id="update-panel-status" class="update-meta-row mono">当前 v1.3.0 · 检测中...</div>
             <div id="update-panel-mode" class="update-mode-row mono">更新模式检测中...</div>
             <div id="update-panel-last" class="update-last-row mono" hidden></div>
             <a
@@ -334,10 +334,40 @@
               </div>
             </div>
           </div>
-          <label class="deploy-check">
-            <input id="deploy-auto-update" type="checkbox" checked />
-            <span>启用探针后台自动更新（每 6 小时检查 Release + SHA-256 校验，默认开启）</span>
-          </label>
+          <div class="deploy-checks">
+            <label class="deploy-check">
+              <input id="deploy-auto-update" type="checkbox" checked />
+              <span>启用探针后台自动更新（每 6 小时检查 Release + SHA-256 校验，默认开启）</span>
+            </label>
+            <label class="deploy-check">
+              <input id="deploy-cn-mirror" type="checkbox" />
+              <span>中国大陆加速拉取（通过国内加速镜像拉取 install.sh，并启用国内镜像回退）</span>
+            </label>
+          </div>
+          <div id="deploy-mirror-wrap" class="deploy-form-grid deploy-mirror-grid" hidden>
+            <label class="deploy-field">
+              <span class="deploy-label mono">CN_MIRROR // 脚本加速镜像源</span>
+              <select id="deploy-mirror-select" class="deploy-select mono">
+                <option value="https://ghfast.top" selected>ghfast.top（默认推荐）</option>
+                <option value="https://gh-proxy.com">gh-proxy.com</option>
+                <option value="https://gh-proxy.org">gh-proxy.org</option>
+                <option value="https://wget.la">wget.la</option>
+                <option value="custom">自定义加速代理前缀</option>
+              </select>
+            </label>
+            <label id="deploy-mirror-custom-wrap" class="deploy-field" hidden>
+              <span class="deploy-label mono">GH_PROXY // 自定义加速地址</span>
+              <span class="input-tactical">
+                <input
+                  id="deploy-mirror-custom"
+                  class="text-input"
+                  type="text"
+                  placeholder="例如: https://ghfast.top"
+                />
+                <span class="focus-blink" aria-hidden="true"></span>
+              </span>
+            </label>
+          </div>
           <div class="snippet-box">
             <div class="snippet-head">
               <span class="mono">POSIX SH // 复制到目标服务器终端执行</span>

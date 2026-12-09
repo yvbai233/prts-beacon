@@ -44,7 +44,7 @@ Default `*.workers.dev` subdomains can be throttled or unreachable on certain ne
 
 *(Note: Dashboard UI labels are currently in Simplified Chinese.)*
 
-1. **Easiest way (Recommended)**: Open your deployed dashboard, click **`+ 接入探针`** (Add Probe) in the top-right bar, fill in node name, group, reporting interval, ping mode, and `INGEST_TOKEN` (assembled purely in local browser memory — never uploaded), copy the generated command, and run it as `root` on your server.
+1. **Easiest way (Recommended)**: Open your deployed dashboard, click **`+ 接入探针`** (Add Probe) in the top-right bar, fill in node name, group, reporting interval, ping mode, and `INGEST_TOKEN` (for Mainland China hosts, check **中国大陆加速拉取** to fetch `install.sh` via an acceleration mirror; assembled purely in local browser memory — never uploaded), copy the generated command, and run it as `root` on your server.
 2. **Or copy the universal one-liner directly**:
 
 ```sh
@@ -55,7 +55,9 @@ Default `*.workers.dev` subdomains can be throttled or unreachable on certain ne
   --group "default"
 ```
 
-The installer detects `x86_64` / `aarch64`, downloads the latest release static binary, stops any legacy/stale probe process, and configures **systemd** (Debian/Ubuntu/CentOS/Rocky/Alma), **OpenRC** (Alpine Linux), or a container background/foreground process automatically.
+The installer detects `x86_64` / `aarch64`, **auto-detects Mainland China hosts to download via GitHub acceleration mirrors (multi-mirror fallback + ELF/SHA-256 verification)**, stops any legacy/stale probe process, and configures **systemd** (Debian/Ubuntu/CentOS/Rocky/Alma), **OpenRC** (Alpine Linux), or a container background/foreground process automatically.
+
+> **Mainland China network tip**: If `raw.githubusercontent.com` itself is unreachable on the host, prepend a GitHub mirror to the installer URL (e.g. `https://ghfast.top/https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh`). Once running, the script automatically detects CN hosts and accelerates binary downloads, or you can override manually with `--gh-proxy <URL|none>` (`GH_PROXY`) or `--cn` / `--no-cn` (`CN=true|false`).
 
 Common service commands:
 
@@ -90,7 +92,7 @@ The Cloudflare Workers Free Plan includes **`100,000` Worker requests/day**. CSS
 
 `pulse-probe v1.1.0+` ships a zero-dependency pure-Rust TLS self-updater:
 
-- **Scheduled background checks**: Checks GitHub `/releases/latest` 302 redirects (avoiding GitHub API rate limits) `60–120s` after boot and every `6` hours thereafter.
+- **Scheduled background checks with CN proxy fallback**: Checks GitHub `/releases/latest` 302 redirects (avoiding GitHub API rate limits) `60–120s` after boot and every `6` hours thereafter. Mainland China hosts automatically use multi-mirror GitHub proxy fallback (configurable via `--update-proxy <URL|auto|none>`, `UPDATE_PROXY`, `GH_PROXY`, or `CN`).
 - **Verified in-place replacement**: Verifies the downloaded ELF binary against `SHA256SUMS.txt` (**SHA-256**), runs `--version` on the temp file as a smoke test, atomically renames it into place, and calls `execv` — **upgrading in place under the exact same PID** on systemd, OpenRC, and container `PID 1`.
 - **Instant cluster-wide push**: Click the version badge (e.g. `v1.2.0`) in the panel top bar to open the Update Center, enter `INGEST_TOKEN`, and click **`推送探针立即更新`** (Push Probe Update). Online probes receive the signal in their next `/api/ingest` response (≤ 5s) and upgrade immediately.
 - **Manual / opt-out controls**:
@@ -339,6 +341,7 @@ CLI flags take precedence over environment variables:
 | `--auto-update` / `--no-auto-update` | `AUTO_UPDATE` | No | `true` | Enable or disable background self-updates |
 | `--update-interval <SECS>` | `AUTO_UPDATE_INTERVAL_SECS` | No | `21600` | Auto-update check interval (`300`–`604800`s, default 6h) |
 | `--update-repo <OWNER/REPO>` | `UPDATE_REPO` | No | `yvbai233/prts-beacon` | GitHub repository checked for releases |
+| `--update-proxy <URL\|auto\|none>` | `UPDATE_PROXY` / `GH_PROXY` | No | `auto` | GitHub proxy prefix for self-updates (`auto` detects CN with multi-mirror fallback, `none` forces direct; also honors `CN=true\|false`) |
 | `--self-update` | — | No | `false` | Check & update binary once immediately, then exit |
 | `--once` | — | No | `false` | Send a single report and exit (connectivity test) |
 | `--print` | — | No | `false` | Print one JSON telemetry frame to stdout and exit |
@@ -348,7 +351,7 @@ CLI flags take precedence over environment variables:
 | — | `HOST_OS_RELEASE` | No | Auto-detect | Explicit path to `os-release` |
 | — | `NET_IGNORE` | No | `lo,docker,veth,br-,cni,podman,flannel,cali,tunl` | Interface prefixes excluded from traffic stats (comma-separated) |
 
-> [`probe/install.sh`](probe/install.sh) also supports installer flags `--repo <OWNER/REPO>`, `--bin <PATH>` (default `/usr/local/bin/pulse-probe`), `--local <PATH>`, and `--uninstall`.
+> [`probe/install.sh`](probe/install.sh) also supports installer flags `--repo <OWNER/REPO>`, `--gh-proxy <URL|auto|none>` (`GH_PROXY`), `--cn` / `--no-cn` (`CN=true|false`), `--bin <PATH>` (default `/usr/local/bin/pulse-probe`), `--local <PATH>`, and `--uninstall`. [`probe/install-alpine.sh`](probe/install-alpine.sh) supports automatic Mainland China detection plus `GH_PROXY` and `CN` environment overrides.
 
 </details>
 

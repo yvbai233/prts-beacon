@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "1.2.0";
+  const APP_VERSION = "1.3.0";
   const UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000;
   const OFFLINE_THRESHOLD_MS = 20000;
   const MAX_HISTORY = 60;
@@ -83,6 +83,11 @@
     deployTokenInput: document.getElementById("deploy-token"),
     deployTokenToggleBtn: document.getElementById("deploy-token-toggle"),
     deployAutoUpdateCheck: document.getElementById("deploy-auto-update"),
+    deployCnMirrorCheck: document.getElementById("deploy-cn-mirror"),
+    deployMirrorWrap: document.getElementById("deploy-mirror-wrap"),
+    deployMirrorSelect: document.getElementById("deploy-mirror-select"),
+    deployMirrorCustomWrap: document.getElementById("deploy-mirror-custom-wrap"),
+    deployMirrorCustomInput: document.getElementById("deploy-mirror-custom"),
     deploySnippet: document.getElementById("deploy-snippet"),
     copyDeployBtn: document.getElementById("copy-deploy-btn"),
     emptyCustomizeBtn: document.getElementById("empty-customize-btn"),
@@ -635,10 +640,42 @@
     return `'${clean.replace(/'/g, "'\\''")}'`;
   }
 
+  const RAW_INSTALL_SCRIPT_URL =
+    "https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh";
+  const DEFAULT_CN_MIRROR = "https://ghfast.top";
+
+  function normalizeProxyOrigin(raw) {
+    const cleaned = String(raw ?? "")
+      .trim()
+      .replace(/[\r\n\0]/g, "")
+      .replace(/\/+$/, "");
+    if (!/^https?:\/\/[A-Za-z0-9._~:/@+-]+$/i.test(cleaned)) {
+      return "";
+    }
+    const rest = cleaned.slice(cleaned.indexOf("://") + 3);
+    return rest ? cleaned : "";
+  }
+
   function buildProbeInstallCommand() {
     const origin = window.location.origin;
-    const scriptUrl =
-      "https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh";
+    const useCnMirror = Boolean(els.deployCnMirrorCheck?.checked);
+    const mirrorSelection = els.deployMirrorSelect?.value || DEFAULT_CN_MIRROR;
+    const customMirror = normalizeProxyOrigin(els.deployMirrorCustomInput?.value || "");
+
+    let scriptUrl = RAW_INSTALL_SCRIPT_URL;
+    let customProxyFlag = "";
+    if (useCnMirror) {
+      if (mirrorSelection === "custom") {
+        const prefix = customMirror || DEFAULT_CN_MIRROR;
+        scriptUrl = `${prefix}/${RAW_INSTALL_SCRIPT_URL}`;
+        if (customMirror) {
+          customProxyFlag = customMirror;
+        }
+      } else {
+        const prefix = normalizeProxyOrigin(mirrorSelection) || DEFAULT_CN_MIRROR;
+        scriptUrl = `${prefix}/${RAW_INSTALL_SCRIPT_URL}`;
+      }
+    }
 
     const name = (els.deployNameInput?.value || "").trim() || "node-01";
     const group = (els.deployGroupInput?.value || "").trim() || "default";
@@ -662,12 +699,20 @@
     } else if (pingMode === "custom" && pingCustom) {
       flags.push(`  --ping ${shellArg(pingCustom)}`);
     }
+    if (useCnMirror) {
+      if (customProxyFlag) {
+        flags.push(`  --gh-proxy ${shellArg(customProxyFlag)}`);
+      } else {
+        flags.push("  --cn");
+      }
+    }
     if (!autoUpdate) {
       flags.push("  --no-auto-update");
     }
 
+    const quotedScriptUrl = shellArg(scriptUrl);
     const lines = [
-      `(command -v curl >/dev/null 2>&1 && curl -fsSL ${scriptUrl} || wget -qO- ${scriptUrl}) | sh -s -- \\`,
+      `(command -v curl >/dev/null 2>&1 && curl -fsSL ${quotedScriptUrl} || wget -qO- ${quotedScriptUrl}) | sh -s -- \\`,
       ...flags.map((line, idx) => (idx < flags.length - 1 ? `${line} \\` : line)),
     ];
     return lines.join("\n");
@@ -727,6 +772,29 @@
       els.deployTokenToggleBtn.textContent = show ? "隐藏" : "显示";
     });
   }
+  function syncDeployMirrorControls() {
+    const useCn = Boolean(els.deployCnMirrorCheck?.checked);
+    if (els.deployMirrorWrap) {
+      els.deployMirrorWrap.hidden = !useCn;
+    }
+    if (els.deployMirrorCustomWrap) {
+      const isCustom = useCn && els.deployMirrorSelect?.value === "custom";
+      els.deployMirrorCustomWrap.hidden = !isCustom;
+    }
+  }
+  if (els.deployCnMirrorCheck) {
+    els.deployCnMirrorCheck.addEventListener("change", () => {
+      syncDeployMirrorControls();
+      renderDeploySnippets();
+    });
+  }
+  if (els.deployMirrorSelect) {
+    els.deployMirrorSelect.addEventListener("change", () => {
+      syncDeployMirrorControls();
+      renderDeploySnippets();
+    });
+  }
+  syncDeployMirrorControls();
   for (const inputEl of [
     els.deployNameInput,
     els.deployGroupInput,
@@ -734,6 +802,7 @@
     els.deployPingCustomInput,
     els.deployTokenInput,
     els.deployAutoUpdateCheck,
+    els.deployMirrorCustomInput,
   ]) {
     if (inputEl) {
       inputEl.addEventListener("input", renderDeploySnippets);

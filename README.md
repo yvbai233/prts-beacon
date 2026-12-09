@@ -42,7 +42,7 @@
 
 ### 步骤 3：一键接入第一台服务器 / 容器
 
-1. **最省心方式（推荐）**：打开部署好的面板网页，点击右上角 **`+ 接入探针`**，按需填写节点名称、分组、上报间隔、Ping 模式与 `INGEST_TOKEN`（所有参数**仅在浏览器本地拼接命令，绝不上传或保存任何密钥**），点 **复制命令** 后到目标服务器 `root` 终端粘贴执行即可。
+1. **最省心方式（推荐）**：打开部署好的面板网页，点击右上角 **`+ 接入探针`**，按需填写节点名称、分组、上报间隔、Ping 模式与 `INGEST_TOKEN`（如目标机器位于中国大陆，直接勾选 **中国大陆加速拉取** 即可切换加速镜像拉取 `install.sh`；所有参数**仅在浏览器本地拼接命令，绝不上传或保存任何密钥**），点 **复制命令** 后到目标服务器 `root` 终端粘贴执行即可。
 2. **直接复制通用脚本**：
 
 ```sh
@@ -53,7 +53,9 @@
   --group "default"
 ```
 
-脚本会自动识别 `x86_64` / `aarch64` 架构、下载最新正式版静态二进制、清理残留旧进程，并自动接入 **systemd**（Debian/Ubuntu/CentOS/Rocky/Alma）、**OpenRC**（Alpine Linux）或精简容器后台服务。
+脚本会自动识别 `x86_64` / `aarch64` 架构、**自动检测中国大陆地区并走 GitHub 加速镜像下载（多源自动回退 + ELF/SHA-256 校验）**、清理残留旧进程，并自动接入 **systemd**（Debian/Ubuntu/CentOS/Rocky/Alma）、**OpenRC**（Alpine Linux）或精简容器后台服务。
+
+> **中国大陆服务器拉取脚本提示**：若目标机器直连 `raw.githubusercontent.com` 超时，可直接为脚本地址加上加速前缀（如 `https://ghfast.top/https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh`）；进入脚本后会自动检测地区并加速拉取二进制，也可通过 `--gh-proxy <URL|none>`（环境变量 `GH_PROXY`）或 `--cn` / `--no-cn`（环境变量 `CN=true|false`）手动覆盖。
 
 常用日常管理命令：
 
@@ -88,7 +90,7 @@ Cloudflare Workers 免费版每天提供 **`100,000` 次** Worker 请求额度�
 
 `pulse-probe v1.1.0+` 内置纯 Rust TLS 自更新模块，无任何外部 CLI 依赖：
 
-- **定期静默巡检**：后台线程在启动 `60–120` 秒后及每 `6` 小时检查一次 GitHub `/releases/latest` 重定向（绕开 API 限流）。
+- **定期静默巡检与国内代理回退**：后台线程在启动 `60–120` 秒后及每 `6` 小时检查一次 GitHub `/releases/latest` 重定向（绕开 API 限流）；遇到中国大陆节点或直连受阻时，自动通过内置多源加速代理检查并回退下载（支持 `--update-proxy <URL|auto|none>` / `UPDATE_PROXY` / `GH_PROXY` / `CN` 覆盖）。
 - **三重安全校验 + 同 PID 热重启**：核对 `SHA256SUMS.txt` 中的 **SHA-256** 与 Linux ELF 魔数 → 对临时文件跑 `--version` 冒烟测试 → 原子替换二进制并调用 `execv` 原地重启，在 systemd / OpenRC / 容器 PID 1 下均保持原 PID 不断流。
 - **全集群即时推送**：点击面板右上角版本号按钮（如 `v1.2.0`）打开 **自动更新中心**，输入 `INGEST_TOKEN` 后点击 **推送探针立即更新**，在线探针将在下一次上报响应（通常 ≤ 5 秒）中同步触发检查与升级。
 - **手动控制命令**：
@@ -339,6 +341,7 @@ prts-beacon/
 | `--auto-update` / `--no-auto-update` | `AUTO_UPDATE` | 否 | `true` | 开启或禁用后台自动升级 |
 | `--update-interval <SECS>` | `AUTO_UPDATE_INTERVAL_SECS` | 否 | `21600` | 后台检查更新周期（`300`–`604800` 秒，默认 6 小时） |
 | `--update-repo <OWNER/REPO>` | `UPDATE_REPO` | 否 | `yvbai233/prts-beacon` | 自更新检查使用的 GitHub 仓库 |
+| `--update-proxy <URL\|auto\|none>` | `UPDATE_PROXY` / `GH_PROXY` | 否 | `auto` | 自更新 GitHub 加速代理前缀（`auto` 自动地区判定并多源回退，`none` 强制直连；也可由 `CN=true\|false` 控制） |
 | `--self-update` | — | 否 | `false` | 立即检查并更新当前二进制一次后退出 |
 | `--once` | — | 否 | `false` | 上报一次后立即退出（测试连通性用） |
 | `--print` | — | 否 | `false` | 在终端打印一帧采样 JSON 后退出 |
@@ -348,7 +351,7 @@ prts-beacon/
 | — | `HOST_OS_RELEASE` | 否 | 自动探测 | 显式指定 `os-release` 路径 |
 | — | `NET_IGNORE` | 否 | `lo,docker,veth,br-,cni,podman,flannel,cali,tunl` | 流量统计忽略的网卡前缀（逗号分隔） |
 
-> [`probe/install.sh`](probe/install.sh) 额外提供安装专用参数：`--repo <OWNER/REPO>`、`--bin <PATH>`（默认 `/usr/local/bin/pulse-probe`）、`--local <PATH>`（离线包安装）、`--uninstall`（停止并卸载服务）。
+> [`probe/install.sh`](probe/install.sh) 额外提供安装专用参数：`--repo <OWNER/REPO>`、`--gh-proxy <URL|auto|none>`（环境变量 `GH_PROXY`，自定义或关闭 GitHub 下载加速代理）、`--cn` / `--no-cn`（环境变量 `CN=true|false`，手动指定或关闭中国大陆镜像加速）、`--bin <PATH>`（默认 `/usr/local/bin/pulse-probe`）、`--local <PATH>`（离线包安装）、`--uninstall`（停止并卸载服务）。[`probe/install-alpine.sh`](probe/install-alpine.sh) 同样支持 `GH_PROXY` 与 `CN` 环境变量及自动地区判定。
 
 </details>
 

@@ -2,6 +2,30 @@
 
 本项目遵循 [语义化版本规范 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [v1.3.0] - 2026-12-09
+
+引入双主题云端同步、三语文档体系以及面向中国大陆网络环境的探针全链路 GitHub 加速回退机制。
+
+### 中国大陆地区判定与全链路 GitHub 加速回退 (`probe/` & `panel/`)
+- **探针安装脚本自动加速 (`probe/install.sh` & `probe/install-alpine.sh`)**：
+  - 下载二进制前自动执行五级轻量地区判定（Cloudflare CN → Cloudflare Global → `ipinfo.io` → `qualcomm.cn` → `myip.ipip.net`，显式排除港澳台误判）；检测到中国大陆节点时自动走内置四源加速镜像并逐级回退直连 GitHub。
+  - 强化安装前完整性验证：下载至目标目录临时文件（规避 `/tmp` 挂载 `noexec`），依次通过 **Linux ELF 魔数**、`SHA256SUMS.txt` 校验及 `--version` 冒烟测试后再停止旧进程并原子替换，同时兼容 `curl`、GNU `wget` 与 Alpine BusyBox `wget`。
+  - 新增 `--gh-proxy <URL|auto|none>`、`--cn` / `--no-cn` 参数及 `GH_PROXY` / `CN` 环境变量覆盖，并将显式配置自动透传写入 systemd / OpenRC / 容器运行环境。
+- **网页端「+ 接入探针」国内加速开关 (`panel/public/`)**：
+  - 交互式命令生成器新增 **「中国大陆加速拉取」** 复选框、内置镜像源选择与自定义代理前缀输入（严格字符白名单校验与引号转义防注入），一键生成带加速前缀拉取 `install.sh` 并透传 `--cn` / `--gh-proxy` 的部署命令。
+- **探针 Rust 自更新模块代理回退 (`probe/src/updater.rs` & `main.rs`)**：
+  - 零新增依赖接入同款地区判定与进程级缓存、`/releases/latest` 302 跳转 + Releases API JSON 双协议版本解析与多源校验下载回退，保留全部 ELF / SHA-256 / `--version` 校验与同 PID `execv` 热重启。
+  - 新增 `--update-proxy <URL|auto|none>` 与 `UPDATE_PROXY` / `GH_PROXY` / `CN` 策略控制，并补充完整 Rust 单元测试。
+
+### 双主题切换与云端跨设备持久同步 (`panel/`)
+- **PRTS 暗夜 (`prts`) + 精密白昼 (`daylight`) 双主题**：新增高对比仪器控制台风格白昼主题（阳极氧化铝灰底、白瓷卡片、钴蓝与琥珀橙信号及细刻度进度条），并优化移动端窄屏顶栏布局。
+- **零设备存储服务端同步**：主题状态保存在 `MonitorHub` DO SQLite `meta` 表，不写入 `localStorage` / Cookie；`panel/wrangler.toml` 配置 `run_worker_first = ["/", "/index.html", "/api/*"]`，由 Worker 通过 `HTMLRewriter` 首屏零闪烁注入 `<html data-theme>` 与 `<meta name="theme-color">`，并通过 `/api/theme` 与 WebSocket `{ type: "theme", theme }` 实现多端实时联动（内置并发保存防回退及 DO 滚动升级窗口 `503` 兜底提示）。
+
+### 多语言文档改版
+- 重构 3 分钟新手快速上手版简体中文 [README.md](README.md)，并新增完整英文版 [README.en.md](README.en.md) 与日文版 [README.ja.md](README.ja.md)。
+
+---
+
 ## [v1.2.0] - 2026-12-09
 
 聚焦零门槛开源部署体验与面板端无 CI 原地自我热更新。

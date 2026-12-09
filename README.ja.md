@@ -44,7 +44,7 @@
 
 *(補足：現在の Web 画面表記は簡体字中国語です。該当ボタンの日本語訳を併記しています。)*
 
-1. **最も簡単な方法（推奨）**：デプロイしたパネルを開き、右上の **`+ 接入探针`**（プローブ追加）をクリックして、ノード名・グループ・送信間隔・Ping 設定・`INGEST_TOKEN` を入力します（コマンドは**ブラウザ内のローカルメモリのみで組み立てられ、トークンは一切送信・保存されません**）。生成されたコマンドをコピーし、監視対象サーバーの `root` 端末でそのまま実行してください。
+1. **最も簡単な方法（推奨）**：デプロイしたパネルを開き、右上の **`+ 接入探针`**（プローブ追加）をクリックして、ノード名・グループ・送信間隔・Ping 設定・`INGEST_TOKEN` を入力します（中国本土サーバーでは **中国大陆加速拉取** にチェックを入れるとミラー経由の `install.sh` 取得コマンドが生成されます。コマンドは**ブラウザ内のローカルメモリのみで組み立てられ、トークンは一切送信・保存されません**）。生成されたコマンドをコピーし、監視対象サーバーの `root` 端末でそのまま実行してください。
 2. **直接コマンドを使う場合**：
 
 ```sh
@@ -55,7 +55,9 @@
   --group "default"
 ```
 
-インストーラーが `x86_64` / `aarch64` を自動判別し、最新の静的バイナリを取得して旧プロセスを停止したうえで、**systemd**（Debian / Ubuntu / CentOS / Rocky / Alma）、**OpenRC**（Alpine Linux）、またはコンテナ常駐プロセスとして自動登録します。
+インストーラーが `x86_64` / `aarch64` を自動判別し、**中国本土サーバーを自動検知して GitHub 加速ミラー経由で取得（複数ミラー自動フォールバック + ELF/SHA-256 検証）**、旧プロセスを停止したうえで **systemd**（Debian / Ubuntu / CentOS / Rocky / Alma）、**OpenRC**（Alpine Linux）、またはコンテナ常駐プロセスとして自動登録します。
+
+> **中国本土環境でのヒント**：`raw.githubusercontent.com` 自体へ接続しづらい場合は、スクリプト URL の先頭にミラーを付与して取得できます（例：`https://ghfast.top/https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh`）。実行後は地域を自動判定してバイナリを加速ダウンロードし、`--gh-proxy <URL|none>`（環境変数 `GH_PROXY`）や `--cn` / `--no-cn`（環境変数 `CN=true|false`）で手動制御も可能です。
 
 よく使う管理コマンド：
 
@@ -90,7 +92,7 @@ Cloudflare Workers 無料プランの上限は **1 日 `100,000` リクエスト
 
 `pulse-probe v1.1.0+` には外部 CLI に依存しない純 Rust 製 TLS 自動更新エンジンが組み込まれています。
 
-- **バックグラウンド定期確認**：起動 `60〜120` 秒後（ジッター付き）およびその後 `6` 時間ごとに、GitHub API レート制限を回避しつつ `/releases/latest` のリダイレクト先を確認します。
+- **バックグラウンド定期確認と中国本土プロキシフォールバック**：起動 `60〜120` 秒後（ジッター付き）およびその後 `6` 時間ごとに、GitHub API レート制限を回避しつつ `/releases/latest` のリダイレクト先を確認します。中国本土環境では自動的に複数ミラーのプロキシフォールバックを使用します（`--update-proxy <URL|auto|none>`・`UPDATE_PROXY`・`GH_PROXY`・`CN` で制御可能）。
 - **厳格な検証と無停止 `execv` 置換**：`SHA256SUMS.txt` による **SHA-256** と ELF ヘッダー検証 → 一時ファイルでの `--version` スモークテスト → アトミックリネームと `execv` により、systemd / OpenRC / コンテナ `PID 1` いずれでも**同じ PID のまま無停止アップグレード**します。
 - **パネルからの一斉即時更新**：画面右上のバージョンボタン（例：`v1.2.0`）から自動更新センターを開き、`INGEST_TOKEN` を入力して **`推送探针立即更新`**（プローブ更新を配信）を押すと、オンライン中の全プローブが次回 `/api/ingest` 応答（通常 5 秒以内）で即座に更新を開始します。
 - **手動実行・無効化**：
@@ -339,6 +341,7 @@ prts-beacon/
 | `--auto-update` / `--no-auto-update` | `AUTO_UPDATE` | いいえ | `true` | バックグラウンド自動自己更新の有効／無効 |
 | `--update-interval <SECS>` | `AUTO_UPDATE_INTERVAL_SECS` | いいえ | `21600` | 自動更新チェック間隔（`300`〜`604800` 秒、既定 6 時間） |
 | `--update-repo <OWNER/REPO>` | `UPDATE_REPO` | いいえ | `yvbai233/prts-beacon` | リリース確認対象の GitHub リポジトリ |
+| `--update-proxy <URL\|auto\|none>` | `UPDATE_PROXY` / `GH_PROXY` | いいえ | `auto` | 自己更新用 GitHub プロキシ接頭辞（`auto` は地域自動判定 + 複数ミラーフォールバック、`none` で直結、`CN=true\|false` にも対応） |
 | `--self-update` | — | いいえ | `false` | 即座に 1 回だけ自己更新を確認・適用して終了 |
 | `--once` | — | いいえ | `false` | 1 回のみ送信して終了（疎通・認証確認用） |
 | `--print` | — | いいえ | `false` | 計測 JSON 1 フレームを標準出力に表示して終了 |
@@ -348,7 +351,7 @@ prts-beacon/
 | — | `HOST_OS_RELEASE` | いいえ | 自動検出 | `os-release` ファイルの明示指定 |
 | — | `NET_IGNORE` | いいえ | `lo,docker,veth,br-,cni,podman,flannel,cali,tunl` | 通信量集計から除外する NIC プレフィックス（カンマ区切り） |
 
-> [`probe/install.sh`](probe/install.sh) には追加で `--repo <OWNER/REPO>`、`--bin <PATH>`（既定 `/usr/local/bin/pulse-probe`）、`--local <PATH>`、`--uninstall` オプションがあります。
+> [`probe/install.sh`](probe/install.sh) には追加で `--repo <OWNER/REPO>`、`--gh-proxy <URL|auto|none>`（環境変数 `GH_PROXY`）、`--cn` / `--no-cn`（環境変数 `CN=true|false`）、`--bin <PATH>`（既定 `/usr/local/bin/pulse-probe`）、`--local <PATH>`、`--uninstall` オプションがあります。[`probe/install-alpine.sh`](probe/install-alpine.sh) も自動地域判定および `GH_PROXY` / `CN` 環境変数に対応しています。
 
 </details>
 

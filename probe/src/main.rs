@@ -93,6 +93,7 @@ struct CliArgs {
     auto_update: Option<bool>,
     update_interval: Option<u64>,
     update_repo: Option<String>,
+    update_proxy: Option<String>,
     self_update: bool,
     once: bool,
     print: bool,
@@ -119,6 +120,7 @@ OPTIONS:
       --no-auto-update          Disable background self-update
       --update-interval <SECS>  Auto-update check interval 300..=604800s (env: AUTO_UPDATE_INTERVAL_SECS, default: 21600)
       --update-repo <REPO>      GitHub OWNER/REPO for releases (env: UPDATE_REPO, default: yvbai233/prts-beacon)
+      --update-proxy <PROXY>    GitHub proxy URL, 'auto', or 'none' (env: UPDATE_PROXY / GH_PROXY, default: auto)
       --self-update             Check and apply update once immediately, then exit
       --once                    Send one sample and exit (for debugging)
       --print                   Collect and print one JSON payload to stdout without sending
@@ -233,6 +235,9 @@ fn parse_cli() -> CliArgs {
             "--update-repo" => {
                 cli.update_repo = Some(inline_val.unwrap_or_else(|| next_val(&mut args, flag)));
             }
+            "--update-proxy" => {
+                cli.update_proxy = Some(inline_val.unwrap_or_else(|| next_val(&mut args, flag)));
+            }
             "--self-update" => {
                 if inline_val.is_some() {
                     eprintln!("pulse-probe: {flag} does not take a value");
@@ -308,6 +313,7 @@ fn read_body_snippet(resp: ureq::Response) -> String {
 
 fn spawn_updater_thread(
     repo: String,
+    proxy_policy: updater::ProxyPolicy,
     node_id: &str,
     interval_secs: u64,
     force_check: Arc<AtomicBool>,
@@ -326,6 +332,7 @@ fn spawn_updater_thread(
         .spawn(move || {
             let step = Duration::from_millis(500);
             let mut first = true;
+            let mut cached_cn: Option<bool> = None;
 
             while RUNNING.load(Ordering::Acquire) {
                 let wait_dur = if first { initial_delay } else { cadence };
@@ -352,7 +359,12 @@ fn spawn_updater_thread(
                     // Consume any edge flag set right as timer elapsed.
                 }
 
-                match updater::check_and_install(&repo, env!("CARGO_PKG_VERSION")) {
+                match updater::check_and_install(
+                    &repo,
+                    env!("CARGO_PKG_VERSION"),
+                    &proxy_policy,
+                    &mut cached_cn,
+                ) {
                     Ok(updater::UpdateOutcome::UpToDate(_)) => {}
                     Ok(updater::UpdateOutcome::Updated { version, exe_path }) => {
                         eprintln!(
@@ -389,8 +401,30 @@ fn main() {
         None => updater::DEFAULT_UPDATE_REPO.to_string(),
     };
 
+    let update_proxy_raw = cli
+        .update_proxy
+        .or_else(|| env_non_empty("UPDATE_PROXY"))
+        .or_else(|| env_non_empty("GH_PROXY"));
+    let cn_env_raw = env_non_empty("CN");
+    let update_proxy_policy = match updater::parse_proxy_policy(
+        update_proxy_raw.as_deref(),
+        cn_env_raw.as_deref(),
+    ) {
+        Ok(policy) => policy,
+        Err(err) => {
+            eprintln!("pulse-probe: {err}");
+            process::exit(2);
+        }
+    };
+
     if cli.self_update {
-        match updater::check_and_install(&update_repo, env!("CARGO_PKG_VERSION")) {
+        let mut cached_cn = None;
+        match updater::check_and_install(
+            &update_repo,
+            env!("CARGO_PKG_VERSION"),
+            &update_proxy_policy,
+            &mut cached_cn,
+        ) {
             Ok(updater::UpdateOutcome::UpToDate(ver)) => {
                 println!(
                     "pulse-probe {} is already up to date (latest: v{ver}).",
@@ -533,6 +567,7 @@ fn main() {
     if updater_enabled {
         spawn_updater_thread(
             update_repo.clone(),
+            update_proxy_policy.clone(),
             &node_id,
             update_interval_secs,
             Arc::clone(&force_update_check),
