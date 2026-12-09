@@ -585,6 +585,129 @@ body {
   color: var(--cyan);
 }
 
+.setup-banner {
+  margin-top: 14px;
+  padding: 12px 16px;
+  border-color: var(--crimson);
+  background: rgba(211, 47, 47, 0.12);
+}
+
+.setup-msg {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink-100);
+}
+
+.setup-msg strong {
+  color: var(--orange);
+  margin-right: 6px;
+}
+
+.setup-msg code {
+  padding: 1px 5px;
+  background: var(--bg-obsidian);
+  border: 1px solid var(--border-steel);
+  color: var(--cyan);
+}
+
+.update-mode-row {
+  font-size: 11px;
+  color: var(--cyan);
+}
+
+.update-last-row {
+  font-size: 11px;
+  color: var(--ink-60);
+}
+
+/* Interactive Probe Deploy Generator */
+.deploy-panel {
+  margin-top: 14px;
+  background: var(--bg-obsidian);
+}
+
+.deploy-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.deploy-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+
+.deploy-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.deploy-field-wide {
+  grid-column: span 2;
+}
+
+.deploy-label {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  color: var(--ink-60);
+}
+
+.deploy-select {
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border-steel);
+  border-bottom: 1.5px solid var(--border-steel);
+  background: rgba(17, 18, 21, 0.85);
+  color: var(--ink-100);
+  font-size: 12px;
+}
+
+.deploy-select:focus {
+  outline: none;
+  border-bottom-color: var(--cyan);
+}
+
+.deploy-field-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.deploy-token-box {
+  flex: 1 1 auto;
+}
+
+.deploy-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-85);
+  cursor: pointer;
+  width: fit-content;
+}
+
+.deploy-check input[type="checkbox"] {
+  accent-color: var(--cyan);
+  width: 14px;
+  height: 14px;
+}
+
+.deploy-note {
+  font-size: 11px;
+  color: var(--ink-35);
+}
+
+.snippet-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .update-panel {
   margin-top: 14px;
   background: var(--bg-obsidian);
@@ -1361,6 +1484,14 @@ body {
 
   .update-card:last-child {
     border-bottom: none;
+  }
+
+  .deploy-form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .deploy-field-wide {
+    grid-column: span 1;
   }
 }
 

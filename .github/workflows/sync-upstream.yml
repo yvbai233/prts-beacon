@@ -1,0 +1,22 @@
+name: Sync Fork with Upstream
+
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    if: github.repository != 'yvbai233/prts-beacon'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Sync default branch from upstream repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          branch="${{ github.event.repository.default_branch }}"
+          branch="${branch:-main}"
+          gh api -X POST "repos/${{ github.repository }}/merge-upstream" -f branch="$branch"

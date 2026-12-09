@@ -1,5 +1,15 @@
 import { MonitorHub } from "./hub";
-import { type Env, isValidNodeId, timingSafeEqual } from "./types";
+import {
+  isCronAutoUpdateEnabled,
+  isSelfUpdateConfigured,
+  performWorkerSelfUpdate,
+} from "./self-update";
+import {
+  type Env,
+  type PanelUpdateRecord,
+  isValidNodeId,
+  timingSafeEqual,
+} from "./types";
 import {
   DEFAULT_UPDATE_REPO,
   PANEL_VERSION,
@@ -128,6 +138,70 @@ function requireViewAuth(request: Request, env: Env): Response | null {
   return null;
 }
 
+async function recordPanelUpdate(
+  hub: DurableObjectStub<MonitorHub>,
+  record: PanelUpdateRecord
+): Promise<void> {
+  try {
+    await hub.fetch("https://hub.internal/panel-update-record", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(record),
+    });
+  } catch {
+    // Non-fatal metadata write
+  }
+}
+
+async function runScheduledSelfUpdate(env: Env): Promise<void> {
+  try {
+    if (!isCronAutoUpdateEnabled(env)) return;
+
+    const info = await fetchLatestReleaseInfo(env.UPDATE_REPO, true);
+    if (!info.update_available || !info.latest_version) return;
+
+    const hub = getHubStub(env);
+    const lockRes = await hub.fetch("https://hub.internal/panel-update-lock", {
+      method: "POST",
+    });
+    if (!lockRes.ok) return;
+
+    try {
+      const result = await performWorkerSelfUpdate({
+        env,
+        currentVersion: PANEL_VERSION,
+        repo: info.repo,
+        targetVersion: info.latest_version,
+      });
+      await recordPanelUpdate(hub, {
+        status: "updated",
+        trigger: "cron",
+        mode: "self-update",
+        from_version: PANEL_VERSION,
+        to_version: result.to_version,
+        ts: Date.now(),
+        error: null,
+      });
+    } catch (err) {
+      await recordPanelUpdate(hub, {
+        status: "failed",
+        trigger: "cron",
+        mode: "self-update",
+        from_version: PANEL_VERSION,
+        to_version: info.latest_version,
+        ts: Date.now(),
+        error: err instanceof Error ? err.message : "Cron self-update failed",
+      });
+    } finally {
+      await hub
+        .fetch("https://hub.internal/panel-update-unlock", { method: "POST" })
+        .catch(() => undefined);
+    }
+  } catch {
+    // Never fail cron handler with unhandled rejection
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -135,7 +209,12 @@ export default {
 
     if (request.method === "GET" && path === "/api/health") {
       return withApiSecurityHeaders(
-        Response.json({ ok: true, version: PANEL_VERSION, ts: Date.now() })
+        Response.json({
+          ok: true,
+          version: PANEL_VERSION,
+          configured: Boolean(env.INGEST_TOKEN?.trim()),
+          ts: Date.now(),
+        })
       );
     }
 
@@ -144,11 +223,37 @@ export default {
       if (authErr) return authErr;
 
       const refresh = url.searchParams.get("refresh") === "1";
-      const info = await fetchLatestReleaseInfo(env.UPDATE_REPO, refresh);
+      const hub = getHubStub(env);
+      const [info, metaRes] = await Promise.all([
+        fetchLatestReleaseInfo(env.UPDATE_REPO, refresh),
+        hub.fetch("https://hub.internal/update-meta").catch(() => null),
+      ]);
+
+      let lastPanelUpdate: PanelUpdateRecord | null = null;
+      if (metaRes && metaRes.ok) {
+        const meta = (await metaRes.json().catch(() => null)) as {
+          last_panel_update?: PanelUpdateRecord | null;
+        } | null;
+        if (meta && meta.last_panel_update) {
+          lastPanelUpdate = meta.last_panel_update;
+        }
+      }
+
+      const selfUpdateReady = isSelfUpdateConfigured(env);
+      const ghDeployReady = Boolean(env.GITHUB_DEPLOY_TOKEN?.trim());
+      const panelUpdateMode = selfUpdateReady
+        ? "self-update"
+        : ghDeployReady
+        ? "github-actions"
+        : "none";
+
       return withApiSecurityHeaders(
         Response.json({
           ...info,
-          can_trigger_panel_deploy: Boolean(env.GITHUB_DEPLOY_TOKEN?.trim()),
+          panel_update_mode: panelUpdateMode,
+          panel_auto_update_cron: isCronAutoUpdateEnabled(env),
+          can_trigger_panel_deploy: selfUpdateReady || ghDeployReady,
+          last_panel_update: lastPanelUpdate,
         })
       );
     }
@@ -168,13 +273,114 @@ export default {
       const authErr = requireIngestAuth(request, env);
       if (authErr) return authErr;
 
+      let force = url.searchParams.get("force") === "1";
+      if (!force && request.headers.get("Content-Type")?.includes("application/json")) {
+        const body = (await request.json().catch(() => null)) as { force?: unknown } | null;
+        if (body && body.force === true) {
+          force = true;
+        }
+      }
+
+      const hub = getHubStub(env);
+
+      // Priority 1: Zero-CI Worker self-update directly via Cloudflare REST API
+      if (isSelfUpdateConfigured(env)) {
+        const info = await fetchLatestReleaseInfo(env.UPDATE_REPO, true);
+        if (!info.latest_version) {
+          return withApiSecurityHeaders(
+            Response.json(
+              { error: info.error || "Failed to resolve latest release version" },
+              { status: 502 }
+            )
+          );
+        }
+
+        if (!force && !info.update_available) {
+          return withApiSecurityHeaders(
+            Response.json({
+              ok: true,
+              mode: "self-update",
+              already_latest: true,
+              panel_version: PANEL_VERSION,
+              latest_version: info.latest_version,
+            })
+          );
+        }
+
+        const lockRes = await hub.fetch("https://hub.internal/panel-update-lock", {
+          method: "POST",
+        });
+        if (lockRes.status === 409) {
+          return withApiSecurityHeaders(
+            Response.json(
+              { error: "Panel update is already in progress; try again shortly" },
+              { status: 409 }
+            )
+          );
+        }
+        if (!lockRes.ok) {
+          return withApiSecurityHeaders(
+            Response.json({ error: "Failed to acquire panel update lock" }, { status: 500 })
+          );
+        }
+
+        try {
+          const result = await performWorkerSelfUpdate({
+            env,
+            currentVersion: PANEL_VERSION,
+            repo: info.repo,
+            targetVersion: info.latest_version,
+          });
+          await recordPanelUpdate(hub, {
+            status: "updated",
+            trigger: "manual",
+            mode: "self-update",
+            from_version: PANEL_VERSION,
+            to_version: result.to_version,
+            ts: Date.now(),
+            error: null,
+          });
+          return withApiSecurityHeaders(
+            Response.json({
+              ok: true,
+              mode: "self-update",
+              updated: true,
+              from_version: PANEL_VERSION,
+              to_version: result.to_version,
+              worker_name: result.worker_name,
+              uploaded_assets: result.uploaded_assets,
+            })
+          );
+        } catch (err) {
+          const message =
+            err instanceof Error ? err.message : "Worker self-update failed";
+          await recordPanelUpdate(hub, {
+            status: "failed",
+            trigger: "manual",
+            mode: "self-update",
+            from_version: PANEL_VERSION,
+            to_version: info.latest_version,
+            ts: Date.now(),
+            error: message,
+          });
+          return withApiSecurityHeaders(
+            Response.json({ error: message }, { status: 502 })
+          );
+        } finally {
+          await hub
+            .fetch("https://hub.internal/panel-update-unlock", { method: "POST" })
+            .catch(() => undefined);
+        }
+      }
+
+      // Priority 2: GitHub Actions workflow_dispatch fallback
       const ghToken = env.GITHUB_DEPLOY_TOKEN?.trim();
       if (!ghToken) {
         return withApiSecurityHeaders(
           Response.json(
             {
               error:
-                "GITHUB_DEPLOY_TOKEN is not configured; enable GitHub Actions auto-deploy or run npm run deploy",
+                "Panel auto-update is not configured: set CF_API_TOKEN + CF_ACCOUNT_ID for zero-CI self-update, configure GITHUB_DEPLOY_TOKEN for GitHub Actions, or connect Cloudflare Workers Builds.",
             },
             { status: 501 }
           )
@@ -235,10 +441,21 @@ export default {
         );
       }
 
+      await recordPanelUpdate(hub, {
+        status: "updated",
+        trigger: "manual",
+        mode: "github-actions",
+        from_version: PANEL_VERSION,
+        to_version: null,
+        ts: Date.now(),
+        error: null,
+      });
+
       return withApiSecurityHeaders(
         Response.json(
           {
             ok: true,
+            mode: "github-actions",
             repo: deployRepo,
             workflow,
             ref,
@@ -328,5 +545,13 @@ export default {
 
     const assetRes = await env.ASSETS.fetch(request);
     return withAssetSecurityHeaders(assetRes);
+  },
+
+  async scheduled(
+    _controller: ScheduledController,
+    env: Env,
+    ctx: ExecutionContext
+  ): Promise<void> {
+    ctx.waitUntil(runScheduledSelfUpdate(env));
   },
 };

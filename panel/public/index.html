@@ -50,12 +50,20 @@
           <div class="brand-actions">
             <span id="sys-clock" class="sys-clock mono">SYS // --:--:--</span>
             <button
+              id="deploy-btn"
+              class="btn btn-ghost btn-sm mono"
+              type="button"
+              title="配置参数并生成探针一键安装命令"
+            >
+              + 接入探针
+            </button>
+            <button
               id="update-btn"
               class="btn btn-ghost btn-sm btn-update mono"
               type="button"
               title="查看面板与探针版本状态及推送更新"
             >
-              v1.1.0
+              v1.2.0
             </button>
             <button id="token-btn" class="btn btn-ghost" type="button" hidden>
               设置访问令牌
@@ -148,6 +156,17 @@
         </span>
       </div>
 
+      <div id="setup-banner" class="setup-banner hud-frame" hidden>
+        <span class="hud-corner tl" aria-hidden="true"></span>
+        <span class="hud-corner br" aria-hidden="true"></span>
+        <span class="setup-msg">
+          <strong class="mono">[SETUP_REQUIRED]</strong>
+          尚未检测到 <code class="mono">INGEST_TOKEN</code> 密钥，探针暂无法上报数据。请在 Cloudflare 控制台
+          <strong>Workers &amp; Pages → 当前 Worker → Settings → Variables and Secrets</strong>
+          中添加 <code class="mono">INGEST_TOKEN</code> 后刷新页面。
+        </span>
+      </div>
+
       <section id="update-panel" class="update-panel hud-frame" aria-label="系统自动更新中心" hidden>
         <span class="hud-corner tl" aria-hidden="true"></span>
         <span class="hud-corner tr" aria-hidden="true"></span>
@@ -170,7 +189,9 @@
         <div class="update-grid">
           <div class="update-card">
             <div class="update-card-label mono">PANEL_RUNTIME // 面板版本</div>
-            <div id="update-panel-status" class="update-meta-row mono">当前 v1.1.0 · 检测中...</div>
+            <div id="update-panel-status" class="update-meta-row mono">当前 v1.2.0 · 检测中...</div>
+            <div id="update-panel-mode" class="update-mode-row mono">更新模式检测中...</div>
+            <div id="update-panel-last" class="update-last-row mono" hidden></div>
             <a
               id="update-release-link"
               class="update-link mono"
@@ -210,6 +231,92 @@
         </form>
       </section>
 
+      <section id="deploy-panel" class="deploy-panel hud-frame" aria-label="接入新探针" hidden>
+        <span class="hud-corner tl" aria-hidden="true"></span>
+        <span class="hud-corner tr" aria-hidden="true"></span>
+        <span class="hud-corner bl" aria-hidden="true"></span>
+        <span class="hud-corner br" aria-hidden="true"></span>
+        <div class="section-bar">
+          <div class="section-title-group">
+            <span class="section-prefix mono">// 04_DEPLOY_PROBE</span>
+            <span class="section-name">接入新探针 · 交互式命令生成器</span>
+          </div>
+          <button id="deploy-close-btn" class="btn btn-ghost btn-sm" type="button">收起</button>
+        </div>
+        <div class="deploy-body">
+          <div class="deploy-form-grid">
+            <label class="deploy-field">
+              <span class="deploy-label mono">NODE_NAME // 节点名称</span>
+              <span class="input-tactical">
+                <input id="deploy-name" class="text-input" type="text" value="node-01" maxlength="64" placeholder="例如: hk-01" />
+                <span class="focus-blink" aria-hidden="true"></span>
+              </span>
+            </label>
+            <label class="deploy-field">
+              <span class="deploy-label mono">NODE_GROUP // 节点分组</span>
+              <span class="input-tactical">
+                <input id="deploy-group" class="text-input" type="text" value="default" maxlength="32" placeholder="例如: prod" />
+                <span class="focus-blink" aria-hidden="true"></span>
+              </span>
+            </label>
+            <label class="deploy-field">
+              <span class="deploy-label mono">INTERVAL // 上报间隔</span>
+              <select id="deploy-interval" class="deploy-select mono">
+                <option value="5" selected>5 秒（默认，免费额度约 4-5 台）</option>
+                <option value="10">10 秒（推荐，免费额度约 10 台）</option>
+                <option value="15">15 秒（省额度，免费额度约 15+ 台）</option>
+                <option value="30">30 秒（低频巡检，30+ 台）</option>
+              </select>
+            </label>
+            <label class="deploy-field">
+              <span class="deploy-label mono">PING_MODE // 延迟检测</span>
+              <select id="deploy-ping-mode" class="deploy-select mono">
+                <option value="default" selected>默认五地（中/港/日/美/欧）</option>
+                <option value="none">关闭延迟探测（--ping none）</option>
+                <option value="custom">自定义探测目标</option>
+              </select>
+            </label>
+            <label id="deploy-ping-custom-wrap" class="deploy-field deploy-field-wide" hidden>
+              <span class="deploy-label mono">PING_TARGETS // 自定义目标 (名称=IP或域名,逗号分隔)</span>
+              <span class="input-tactical">
+                <input id="deploy-ping-custom" class="text-input" type="text" placeholder="例如: 电信=114.114.114.114,Cloudflare=1.1.1.1" />
+                <span class="focus-blink" aria-hidden="true"></span>
+              </span>
+            </label>
+            <div class="deploy-field deploy-field-wide">
+              <span class="deploy-label mono">INGEST_TOKEN // 上报密钥（仅本地拼接，绝不上传或保存）</span>
+              <div class="deploy-field-inline">
+                <div class="input-tactical deploy-token-box">
+                  <input
+                    id="deploy-token"
+                    class="text-input"
+                    type="password"
+                    autocomplete="off"
+                    placeholder="留空则保留 &lt;your-ingest-token&gt; 占位符"
+                  />
+                  <span class="focus-blink" aria-hidden="true"></span>
+                </div>
+                <button id="deploy-token-toggle" class="btn btn-ghost btn-sm" type="button">显示</button>
+              </div>
+            </div>
+          </div>
+          <label class="deploy-check">
+            <input id="deploy-auto-update" type="checkbox" checked />
+            <span>启用探针后台自动更新（每 6 小时检查 Release + SHA-256 校验，默认开启）</span>
+          </label>
+          <div class="snippet-box">
+            <div class="snippet-head">
+              <span class="mono">POSIX SH // 复制到目标服务器终端执行</span>
+              <button id="copy-deploy-btn" class="btn btn-primary btn-sm" type="button">复制命令</button>
+            </div>
+            <pre id="deploy-snippet" class="snippet-code mono"></pre>
+          </div>
+          <div class="deploy-note mono">
+            SECURITY_NOTE: 面板部署地址已自动匹配当前域名；令牌仅留在当前浏览器页面内存中。
+          </div>
+        </div>
+      </section>
+
       <main class="workspace" id="workspace">
         <section class="table-pane hud-frame" aria-label="节点遥测矩阵">
           <span class="hud-corner tl" aria-hidden="true"></span>
@@ -234,9 +341,14 @@
             <div class="snippet-box">
               <div class="snippet-head">
                 <span class="mono">ONE-CLICK // 一键部署脚本</span>
-                <button id="copy-snippet-btn" class="btn btn-ghost btn-sm" type="button">
-                  复制命令
-                </button>
+                <div class="snippet-actions">
+                  <button id="empty-customize-btn" class="btn btn-ghost btn-sm" type="button">
+                    自定义参数
+                  </button>
+                  <button id="copy-snippet-btn" class="btn btn-ghost btn-sm" type="button">
+                    复制命令
+                  </button>
+                </div>
               </div>
               <pre id="podman-snippet" class="snippet-code mono"></pre>
             </div>

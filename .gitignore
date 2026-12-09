@@ -1,6 +1,8 @@
 node_modules/
 .wrangler/
 .wrangler-dryrun/
+.wrangler-bundle-tmp/
+panel/panel-bundle.json
 probe/target/
 .dev.vars
 *.log

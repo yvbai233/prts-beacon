@@ -1,13 +1,21 @@
 {
   "name": "pulse-monitor-panel",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
+    "pack:bundle": "node scripts/pack-panel-bundle.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.mjs"
+  },
+  "cloudflare": {
+    "bindings": {
+      "INGEST_TOKEN": {
+        "description": "Required bearer token shared by probes and panel admin actions (generate a strong random string, e.g. 32+ chars)."
+      }
+    }
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261203.1",

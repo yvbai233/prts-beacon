@@ -3,6 +3,7 @@ import {
   type Env,
   type HistoryPoint,
   type NodeState,
+  type PanelUpdateRecord,
   type PingMetric,
   type ServerMessage,
   isValidNodeId,
@@ -133,6 +134,7 @@ function parseHistoryJson(raw: string | undefined): HistoryPoint[] {
 export class MonitorHub extends DurableObject<Env> {
   private history: Map<string, HistoryPoint[]> = new Map();
   private probeUpdateEpoch: number | null = null;
+  private panelUpdateLockUntil = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -188,6 +190,34 @@ export class MonitorHub extends DurableObject<Env> {
     if (request.method === "POST" && path === "/trigger-probe-update") {
       const epoch = this.bumpProbeUpdateEpoch();
       return Response.json({ ok: true, update_epoch: epoch });
+    }
+
+    if (request.method === "GET" && path === "/update-meta") {
+      return Response.json({
+        probe_update_epoch: this.getProbeUpdateEpoch(),
+        last_panel_update: this.getLastPanelUpdate(),
+      });
+    }
+
+    if (request.method === "POST" && path === "/panel-update-lock") {
+      const now = Date.now();
+      if (now < this.panelUpdateLockUntil) {
+        return Response.json(
+          { ok: false, error: "Update already in progress" },
+          { status: 409 }
+        );
+      }
+      this.panelUpdateLockUntil = now + 90_000;
+      return Response.json({ ok: true, lock_until: this.panelUpdateLockUntil });
+    }
+
+    if (request.method === "POST" && path === "/panel-update-unlock") {
+      this.panelUpdateLockUntil = 0;
+      return Response.json({ ok: true });
+    }
+
+    if (request.method === "POST" && path === "/panel-update-record") {
+      return this.handleSavePanelUpdateRecord(request);
     }
 
     if (request.method === "DELETE" && path.startsWith("/nodes/")) {
@@ -352,6 +382,76 @@ export class MonitorHub extends DurableObject<Env> {
     );
     this.probeUpdateEpoch = next;
     return next;
+  }
+
+  private getLastPanelUpdate(): PanelUpdateRecord | null {
+    const rows = this.ctx.storage.sql
+      .exec<{ value: string }>("SELECT value FROM meta WHERE key = 'last_panel_update'")
+      .toArray();
+    if (rows.length === 0) return null;
+    try {
+      const parsed = JSON.parse(rows[0].value) as Partial<PanelUpdateRecord>;
+      if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        !["updated", "already_latest", "failed"].includes(String(parsed.status)) ||
+        !["cron", "manual"].includes(String(parsed.trigger)) ||
+        !["self-update", "github-actions"].includes(String(parsed.mode)) ||
+        typeof parsed.from_version !== "string" ||
+        typeof parsed.ts !== "number"
+      ) {
+        return null;
+      }
+      return {
+        status: parsed.status as PanelUpdateRecord["status"],
+        trigger: parsed.trigger as PanelUpdateRecord["trigger"],
+        mode: parsed.mode as PanelUpdateRecord["mode"],
+        from_version: parsed.from_version,
+        to_version: typeof parsed.to_version === "string" ? parsed.to_version : null,
+        ts: parsed.ts,
+        error: typeof parsed.error === "string" ? parsed.error : null,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async handleSavePanelUpdateRecord(request: Request): Promise<Response> {
+    let raw: unknown;
+    try {
+      raw = await readJsonBounded(request, 4096);
+    } catch {
+      return Response.json({ error: "Invalid update record" }, { status: 400 });
+    }
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return Response.json({ error: "Invalid update record" }, { status: 400 });
+    }
+    const rec = raw as Partial<PanelUpdateRecord>;
+    if (
+      !["updated", "already_latest", "failed"].includes(String(rec.status)) ||
+      !["cron", "manual"].includes(String(rec.trigger)) ||
+      !["self-update", "github-actions"].includes(String(rec.mode)) ||
+      typeof rec.from_version !== "string" ||
+      typeof rec.ts !== "number" ||
+      !Number.isFinite(rec.ts)
+    ) {
+      return Response.json({ error: "Malformed update record" }, { status: 400 });
+    }
+    const normalized: PanelUpdateRecord = {
+      status: rec.status as PanelUpdateRecord["status"],
+      trigger: rec.trigger as PanelUpdateRecord["trigger"],
+      mode: rec.mode as PanelUpdateRecord["mode"],
+      from_version: rec.from_version.slice(0, 32),
+      to_version: typeof rec.to_version === "string" ? rec.to_version.slice(0, 32) : null,
+      ts: Math.floor(rec.ts),
+      error: typeof rec.error === "string" ? rec.error.slice(0, 240) : null,
+    };
+    this.ctx.storage.sql.exec(
+      `INSERT INTO meta (key, value) VALUES ('last_panel_update', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      JSON.stringify(normalized)
+    );
+    return Response.json({ ok: true });
   }
 
   private handleDeleteNode(id: string): Response {

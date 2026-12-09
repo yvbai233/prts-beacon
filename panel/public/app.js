@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "1.1.0";
+  const APP_VERSION = "1.2.0";
   const UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000;
   const OFFLINE_THRESHOLD_MS = 20000;
   const MAX_HISTORY = 60;
@@ -38,14 +38,18 @@
     wsStatus: document.getElementById("ws-status"),
     wsStatusText: document.getElementById("ws-status-text"),
     sysClock: document.getElementById("sys-clock"),
+    deployBtn: document.getElementById("deploy-btn"),
     updateBtn: document.getElementById("update-btn"),
     tokenBtn: document.getElementById("token-btn"),
     reloadBanner: document.getElementById("reload-banner"),
     reloadMsg: document.getElementById("reload-msg"),
+    setupBanner: document.getElementById("setup-banner"),
     updatePanel: document.getElementById("update-panel"),
     updateRefreshBtn: document.getElementById("update-refresh-btn"),
     updateCloseBtn: document.getElementById("update-close-btn"),
     updatePanelStatus: document.getElementById("update-panel-status"),
+    updatePanelMode: document.getElementById("update-panel-mode"),
+    updatePanelLast: document.getElementById("update-panel-last"),
     updateReleaseLink: document.getElementById("update-release-link"),
     updateProbeStatus: document.getElementById("update-probe-status"),
     updateActionForm: document.getElementById("update-action-form"),
@@ -53,6 +57,20 @@
     triggerProbesBtn: document.getElementById("trigger-probes-btn"),
     triggerPanelBtn: document.getElementById("trigger-panel-btn"),
     updateFeedback: document.getElementById("update-feedback"),
+    deployPanel: document.getElementById("deploy-panel"),
+    deployCloseBtn: document.getElementById("deploy-close-btn"),
+    deployNameInput: document.getElementById("deploy-name"),
+    deployGroupInput: document.getElementById("deploy-group"),
+    deployIntervalSelect: document.getElementById("deploy-interval"),
+    deployPingModeSelect: document.getElementById("deploy-ping-mode"),
+    deployPingCustomWrap: document.getElementById("deploy-ping-custom-wrap"),
+    deployPingCustomInput: document.getElementById("deploy-ping-custom"),
+    deployTokenInput: document.getElementById("deploy-token"),
+    deployTokenToggleBtn: document.getElementById("deploy-token-toggle"),
+    deployAutoUpdateCheck: document.getElementById("deploy-auto-update"),
+    deploySnippet: document.getElementById("deploy-snippet"),
+    copyDeployBtn: document.getElementById("copy-deploy-btn"),
+    emptyCustomizeBtn: document.getElementById("empty-customize-btn"),
     aggNodes: document.getElementById("agg-nodes"),
     aggCpu: document.getElementById("agg-cpu"),
     aggMem: document.getElementById("agg-mem"),
@@ -283,6 +301,38 @@
       els.updateReleaseLink.href = status.release_url;
     }
 
+    if (els.updatePanelMode) {
+      if (!status) {
+        els.updatePanelMode.textContent = "更新模式检测中...";
+      } else if (status.panel_update_mode === "self-update") {
+        els.updatePanelMode.textContent = status.panel_auto_update_cron
+          ? "模式: 无 CI 原地自我热更新（每 6 小时 Cron 自动追更）"
+          : "模式: 无 CI 原地自我热更新（Cron 已禁用，支持手动按钮更新）";
+      } else if (status.panel_update_mode === "github-actions") {
+        els.updatePanelMode.textContent = "模式: GitHub Actions (deploy-panel.yml)";
+      } else {
+        els.updatePanelMode.textContent =
+          "模式: 仅检测提示（可配置 CF Workers Builds 或 CF_API_TOKEN 启用自动更新）";
+      }
+    }
+
+    if (els.updatePanelLast) {
+      const last = status && status.last_panel_update;
+      if (last && typeof last.ts === "number") {
+        const verb =
+          last.status === "updated"
+            ? `已更新 ${last.from_version} -> ${last.to_version || "latest"}`
+            : last.status === "failed"
+            ? `上次更新失败 (${last.error || "未知错误"})`
+            : "已是最新";
+        const triggerLabel = last.trigger === "cron" ? "定时任务" : "手动触发";
+        els.updatePanelLast.textContent = `最近记录 (${triggerLabel} · ${formatAgo(last.ts)}): ${verb}`;
+        els.updatePanelLast.hidden = false;
+      } else {
+        els.updatePanelLast.hidden = true;
+      }
+    }
+
     if (els.updateProbeStatus) {
       if (onlineNodes.length === 0) {
         els.updateProbeStatus.textContent = "暂无在线探针 · 后台每 6 小时自动检测";
@@ -301,9 +351,17 @@
     }
 
     if (els.triggerPanelBtn && status) {
-      els.triggerPanelBtn.title = status.can_trigger_panel_deploy
-        ? "触发 GitHub Actions deploy-panel.yml 部署面板"
-        : "需在 Worker Secret 配置 GITHUB_DEPLOY_TOKEN 后可从面板直接触发";
+      if (status.panel_update_mode === "self-update") {
+        els.triggerPanelBtn.textContent = "立即热更新面板";
+        els.triggerPanelBtn.title = "从 GitHub Release 下载校验后直接更新当前 Worker";
+      } else if (status.panel_update_mode === "github-actions") {
+        els.triggerPanelBtn.textContent = "触发面板自动部署";
+        els.triggerPanelBtn.title = "触发 GitHub Actions deploy-panel.yml 部署面板";
+      } else {
+        els.triggerPanelBtn.textContent = "触发面板自动更新";
+        els.triggerPanelBtn.title =
+          "需配置 CF_API_TOKEN+CF_ACCOUNT_ID 或 GITHUB_DEPLOY_TOKEN 后可从面板直接更新";
+      }
     }
   }
 
@@ -392,6 +450,22 @@
           `已下发更新指令 (epoch=${data.update_epoch})，在线探针将在 5 秒内自动检查并无缝升级。`,
           "is-ok"
         );
+      } else if (data.mode === "self-update") {
+        if (data.already_latest) {
+          setUpdateFeedback(
+            `当前面板 v${data.panel_version} 已是最新版 (v${data.latest_version})，无需更新。`,
+            "is-ok"
+          );
+        } else {
+          setUpdateFeedback(
+            `面板已原地热更新：v${data.from_version} -> v${data.to_version}，2.5 秒后自动重载界面...`,
+            "is-ok"
+          );
+          fetchUpdateStatus(true);
+          setTimeout(() => {
+            window.location.reload();
+          }, 2500);
+        }
       } else {
         setUpdateFeedback(
           `已触发 ${data.workflow} 自动部署 (${data.ref})，完成后页面将自动重载。`,
@@ -435,32 +509,145 @@
   updateClock();
   setInterval(updateClock, 1000);
 
-  // One-click deployment quick-start snippet
-  function renderPodmanSnippet() {
+  // One-click deployment interactive command generator
+  function shellArg(raw) {
+    const clean = String(raw ?? "").replace(/[\r\n\0]/g, "");
+    if (/^[A-Za-z0-9_./:@=,-]+$/.test(clean)) {
+      return `"${clean}"`;
+    }
+    return `'${clean.replace(/'/g, "'\\''")}'`;
+  }
+
+  function buildProbeInstallCommand() {
     const origin = window.location.origin;
     const scriptUrl =
       "https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh";
-    els.podmanSnippet.textContent = [
-      `(command -v curl >/dev/null 2>&1 && curl -fsSL ${scriptUrl} || wget -qO- ${scriptUrl}) | sh -s -- \\`,
-      `  --url "${origin}" \\`,
-      '  --token "<your-ingest-token>" \\',
-      '  --name "node-01" \\',
-      '  --group "default"',
-    ].join("\n");
-  }
-  renderPodmanSnippet();
 
-  els.copySnippetBtn.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(els.podmanSnippet.textContent || "");
-      els.copySnippetBtn.textContent = "已复制";
-      setTimeout(() => {
-        els.copySnippetBtn.textContent = "复制命令";
-      }, 1500);
-    } catch {
-      els.copySnippetBtn.textContent = "复制失败";
+    const name = (els.deployNameInput?.value || "").trim() || "node-01";
+    const group = (els.deployGroupInput?.value || "").trim() || "default";
+    const interval = (els.deployIntervalSelect?.value || "5").trim();
+    const token = (els.deployTokenInput?.value || "").trim() || "<your-ingest-token>";
+    const pingMode = els.deployPingModeSelect?.value || "default";
+    const pingCustom = (els.deployPingCustomInput?.value || "").trim();
+    const autoUpdate = els.deployAutoUpdateCheck ? els.deployAutoUpdateCheck.checked : true;
+
+    const flags = [
+      `  --url ${shellArg(origin)}`,
+      `  --token ${shellArg(token)}`,
+      `  --name ${shellArg(name)}`,
+      `  --group ${shellArg(group)}`,
+    ];
+    if (interval !== "5") {
+      flags.push(`  --interval ${shellArg(interval)}`);
     }
-  });
+    if (pingMode === "none") {
+      flags.push(`  --ping "none"`);
+    } else if (pingMode === "custom" && pingCustom) {
+      flags.push(`  --ping ${shellArg(pingCustom)}`);
+    }
+    if (!autoUpdate) {
+      flags.push("  --no-auto-update");
+    }
+
+    const lines = [
+      `(command -v curl >/dev/null 2>&1 && curl -fsSL ${scriptUrl} || wget -qO- ${scriptUrl}) | sh -s -- \\`,
+      ...flags.map((line, idx) => (idx < flags.length - 1 ? `${line} \\` : line)),
+    ];
+    return lines.join("\n");
+  }
+
+  function renderDeploySnippets() {
+    const cmd = buildProbeInstallCommand();
+    if (els.podmanSnippet) els.podmanSnippet.textContent = cmd;
+    if (els.deploySnippet) els.deploySnippet.textContent = cmd;
+  }
+
+  async function copyWithFeedback(text, btn, idleLabel) {
+    if (!btn) return;
+    try {
+      await navigator.clipboard.writeText(text || "");
+      btn.textContent = "已复制";
+    } catch {
+      btn.textContent = "复制失败";
+    }
+    setTimeout(() => {
+      btn.textContent = idleLabel;
+    }, 1500);
+  }
+
+  function toggleDeployPanel(forceOpen) {
+    if (!els.deployPanel) return;
+    const nextHidden =
+      typeof forceOpen === "boolean" ? !forceOpen : !els.deployPanel.hidden;
+    els.deployPanel.hidden = nextHidden;
+    if (!nextHidden) {
+      renderDeploySnippets();
+    }
+  }
+
+  if (els.deployBtn) {
+    els.deployBtn.addEventListener("click", () => toggleDeployPanel());
+  }
+  if (els.deployCloseBtn) {
+    els.deployCloseBtn.addEventListener("click", () => toggleDeployPanel(false));
+  }
+  if (els.emptyCustomizeBtn) {
+    els.emptyCustomizeBtn.addEventListener("click", () => {
+      toggleDeployPanel(true);
+      els.deployNameInput?.focus();
+    });
+  }
+  if (els.deployPingModeSelect && els.deployPingCustomWrap) {
+    els.deployPingModeSelect.addEventListener("change", () => {
+      els.deployPingCustomWrap.hidden = els.deployPingModeSelect.value !== "custom";
+      renderDeploySnippets();
+    });
+  }
+  if (els.deployTokenToggleBtn && els.deployTokenInput) {
+    els.deployTokenToggleBtn.addEventListener("click", () => {
+      const show = els.deployTokenInput.type === "password";
+      els.deployTokenInput.type = show ? "text" : "password";
+      els.deployTokenToggleBtn.textContent = show ? "隐藏" : "显示";
+    });
+  }
+  for (const inputEl of [
+    els.deployNameInput,
+    els.deployGroupInput,
+    els.deployIntervalSelect,
+    els.deployPingCustomInput,
+    els.deployTokenInput,
+    els.deployAutoUpdateCheck,
+  ]) {
+    if (inputEl) {
+      inputEl.addEventListener("input", renderDeploySnippets);
+      inputEl.addEventListener("change", renderDeploySnippets);
+    }
+  }
+
+  renderDeploySnippets();
+
+  if (els.copySnippetBtn) {
+    els.copySnippetBtn.addEventListener("click", () => {
+      copyWithFeedback(els.podmanSnippet?.textContent || "", els.copySnippetBtn, "复制命令");
+    });
+  }
+  if (els.copyDeployBtn) {
+    els.copyDeployBtn.addEventListener("click", () => {
+      copyWithFeedback(els.deploySnippet?.textContent || "", els.copyDeployBtn, "复制命令");
+    });
+  }
+
+  async function checkPanelSetupHealth() {
+    if (!els.setupBanner) return;
+    try {
+      const res = await fetch("/api/health");
+      if (!res.ok) return;
+      const health = await res.json();
+      els.setupBanner.hidden = health.configured !== false;
+    } catch {
+      // Ignore transient network errors on initial health probe
+    }
+  }
 
   // WS status display
   function setWsStatus(stateName, label) {
@@ -1258,5 +1445,6 @@
     }
   }, 2000);
 
+  checkPanelSetupHealth();
   connectWebSocket();
 })();

@@ -2,6 +2,22 @@
 
 本项目遵循 [语义化版本规范 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [v1.2.0] - 2026-12-09
+
+聚焦零门槛开源部署体验与面板端无 CI 原地自我热更新。
+
+### 开箱即用体验与 UI (`panel/`)
+- **Cloudflare 一键部署支持**：新增 `panel/.dev.vars.example` 与 `panel/package.json` 的 `cloudflare.bindings` 配置说明，在 [README.md](README.md) 顶部接入官方 **Deploy to Cloudflare** 按钮，浏览器授权后仅需填写 `INGEST_TOKEN` 即可自动创建 SQLite Durable Object 并上线。
+- **交互式探针命令生成器 (`+ 接入探针`)**：顶栏与空状态卡片新增命令配置器，可在浏览器本地自定义节点名称、分组、上报间隔、Ping 模式（默认五地/关闭/自定义）、自动更新开关与可选 `INGEST_TOKEN`，使用安全 POSIX `sh` 引号转义实时生成一键部署命令（绝不上传或保存任何令牌）。
+- **初始配置健康提示**：`/api/health` 新增 `configured` 字段；未配置 `INGEST_TOKEN` Secret 时，面板自动展示 `[SETUP_REQUIRED]` 引导横幅。
+- **Fork 自动追更工作流 (`.github/workflows/sync-upstream.yml`)**：为 Fork 用户提供每日定时及手动上游同步工作流，配合 Cloudflare Workers Builds 实现零 API Token 自动部署。
+
+### 无 CI 面板原地自我热更新 (`panel/src/self-update.ts` & `scripts/`)
+- **Release 预打包发布 (`panel-bundle.json`)**：新增零外部依赖纯 JS **BLAKE3-256** (`panel/scripts/blake3.mjs`) 与打包脚本 `npm run pack:bundle`，随每次 `v*` Release 自动生成包含 Worker 脚本、Static Assets Manifest 与哈希校验的 `panel-bundle.json` 并写入 `SHA256SUMS.txt`。
+- **Cron 自动追更 + 手动按钮原地升级**：配置 `CF_API_TOKEN` 与 `CF_ACCOUNT_ID`（及可选 `CF_WORKER_NAME`、`PANEL_AUTO_UPDATE`）后，Worker 每 6 小时自动检测新 Release（或点击更新中心「立即热更新面板」），完成 `SHA256SUMS.txt` 验签、资产差量上传与 Worker 模块原地覆盖（内置 `MonitorHub` 绑定存在性安全门禁、`90s` DO 并发锁、`keep_bindings` 与 `immediate` DO 代码切换，并持久化最近一次更新记录）。
+
+---
+
 ## [v1.1.0] - 2026-12-09
 
 为探针端与面板端全面引入自动更新能力。

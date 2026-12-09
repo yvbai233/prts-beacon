@@ -8,8 +8,14 @@
 
 面向低占用 Linux / Alpine / Podman 节点与 Cloudflare Workers 无服务器架构的实时服务器状态监控套件。
 
-- **`probe/`**：纯静态链接 Rust (`musl`) 探针二进制（`x86_64` ~1.8 MB / `aarch64` ~1.5 MB），无 Tokio / serde 依赖，运行时内存仅约 2–4 MB；自动识别 **cgroup v2** 容器 CPU/内存配额，支持标准 ICMP `ping` 并发延迟与丢包率监测。
-- **`panel/`**：基于 **Cloudflare Workers + Static Assets + 单一 SQLite Durable Object (`MonitorHub`) + WebSocket Hibernation API** 构建，免费版（Cloudflare Workers Free Plan）即可运行，提供 PRTS 战术工业风中文监控终端界面。
+- **`probe/`**：纯静态链接 Rust (`musl`) 探针二进制（`x86_64` ~1.8 MB / `aarch64` ~1.5 MB），无 Tokio / serde 依赖，运行时内存仅约 2–4 MB；自动识别 **cgroup v2** 容器 CPU/内存配额，支持标准 ICMP `ping` 并发延迟与丢包率监测与后台自更新。
+- **`panel/`**：基于 **Cloudflare Workers + Static Assets + 单一 SQLite Durable Object (`MonitorHub`) + WebSocket Hibernation API** 构建，免费版（Cloudflare Workers Free Plan）即可运行，支持 30 秒网页一键部署、交互式探针命令生成，以及三种可选的面板自动更新模式。
+
+### 30 秒一键部署面板（零命令行）
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/yvbai233/prts-beacon/tree/main/panel)
+
+点击上方按钮并授权 GitHub 后，Cloudflare 会自动创建 Durable Object 存储并在表单中提示填写 `INGEST_TOKEN`（用 `openssl rand -hex 32` 生成一段随机密钥，也可在部署后前往 Worker 设置页修改）。打开面板后点击右上角 **`+ 接入探针`** 即可生成并复制探针安装命令。
 
 ---
 
@@ -17,6 +23,9 @@
 
 - [系统架构与特性](#系统架构与特性)
 - [第一步：部署面板端（Cloudflare Workers）](#第一步部署面板端cloudflare-workers)
+  - [方式 1：Cloudflare 一键部署按钮（推荐新手）](#方式-1cloudflare-一键部署按钮推荐新手)
+  - [方式 2：Fork + Cloudflare Workers Builds（零 API Token 自动追更）](#方式-2fork--cloudflare-workers-builds零-api-token-自动追更)
+  - [方式 3：本地 CLI 手动部署](#方式-3本地-cli-手动部署)
 - [第二步：部署探针端（Linux / Alpine / 容器）](#第二步部署探针端linux--alpine--容器)
   - [方式 A：通用一键部署脚本（推荐，支持 systemd / OpenRC / 容器）](#方式-a通用一键部署脚本推荐支持-systemd--openrc--容器)
   - [方式 B：手动下载预编译静态二进制](#方式-b手动下载预编译静态二进制)
@@ -50,15 +59,18 @@
 ```text
 prts-beacon/
 ├── .github/workflows/
-│   ├── build-probe.yml                # Rust/Node CI 校验与 x86_64/arm64 静态二进制自动发布
-│   └── deploy-panel.yml               # v* 发布或手动触发时自动部署面板至 Cloudflare Workers
+│   ├── build-probe.yml                # Rust/Node CI 校验、面板 Release 包打包与多架构静态二进制发布
+│   ├── deploy-panel.yml               # v* 发布或手动触发时自动部署面板至 Cloudflare Workers
+│   └── sync-upstream.yml              # Fork 仓库每日自动同步上游主分支（可选）
 ├── panel/                             # Cloudflare Workers 后端 + PRTS 前端静态资源
+│   ├── .dev.vars.example              # Cloudflare 一键部署表单 Secret 模板 (INGEST_TOKEN)
 │   ├── public/                        # index.html / styles.css / app.js / _headers
-│   ├── src/                           # Worker 入口、Durable Object (MonitorHub)、Payload 校验
+│   ├── scripts/                       # blake3.mjs 与 pack-panel-bundle.mjs 发布包构建脚本
+│   ├── src/                           # Worker 入口、Durable Object、无 CI 自我热更新、Payload 校验
 │   ├── test/                          # 单元测试
-│   └── wrangler.toml                  # Workers 与 Durable Object 绑定配置
+│   └── wrangler.toml                  # Workers、Cron Trigger 与 Durable Object 绑定配置
 ├── probe/                             # Rust 静态探针源码与一键部署脚本
-│   ├── src/                           # main / metrics / ping / json 零分配序列化
+│   ├── src/                           # main / metrics / ping / updater / json 零分配序列化
 │   ├── install.sh                     # 通用 Linux / Alpine / 容器一键安装与升级脚本
 │   └── install-alpine.sh              # Alpine OpenRC / 容器环境变量安装脚本
 ├── CHANGELOG.md                       # 版本更新日志
@@ -83,12 +95,47 @@ prts-beacon/
 
 ## 第一步：部署面板端（Cloudflare Workers）
 
-### 准备条件
+三种部署方式功能完全等价，均可在 **Cloudflare Workers Free Plan（免费计划）** 运行：
+
+| 部署方式 | 是否需要本地 Node.js | 面板自动追更方式 | 推荐场景 |
+| --- | --- | --- | --- |
+| **方式 1：一键部署按钮** | 否（全浏览器操作） | 已自动建 Fork + Workers Builds；或配置 `CF_API_TOKEN` 启用无 CI 定时/按钮自更新 | **大多数用户首选**，30 秒上线 |
+| **方式 2：Fork + Workers Builds** | 否 | 配合 `.github/workflows/sync-upstream.yml` 或手动 Sync fork 自动部署 | 零高危 Cloudflare API Token、安全边界最佳 |
+| **方式 3：本地 CLI 部署** | 需要 Node.js 20+ | 手动 `git pull && npm run deploy`，或开启 `deploy-panel.yml` | 需要二次开发或自有 CI 流程 |
+
+### 方式 1：Cloudflare 一键部署按钮（推荐新手）
+
+1. 点击部署按钮：
+
+   [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/yvbai233/prts-beacon/tree/main/panel)
+
+2. 登录 Cloudflare 并授权你的 GitHub 账号，Cloudflare 会自动把仓库克隆到你的 GitHub 名下并创建 `MonitorHub` SQLite Durable Object。
+3. 在表单的 **`INGEST_TOKEN`** 字段中填入一段高强度随机密钥（可用 `openssl rand -hex 32` 生成），确认部署即可上线。
+4. （可选）部署完成后，建议按第 4 节绑定自定义域名，并在终端页面右上角点击 **`+ 接入探针`** 使用交互式命令生成器直接生成探针安装命令。
+
+> 如果后续页面上方出现红色 `[SETUP_REQUIRED]` 提示，说明尚未正确配置 `INGEST_TOKEN`，前往 Cloudflare 控制台 **Workers & Pages → 你的 Worker → Settings → Variables and Secrets** 补填即可。
+
+### 方式 2：Fork + Cloudflare Workers Builds（零 API Token 自动追更）
+
+如果不使用一键部署按钮，也可以手动接入 Cloudflare 原生 Git 集成，全程无需申请任何 Cloudflare API Token：
+
+1. 在 GitHub 上 **Fork** 本仓库。
+2. 进入 Cloudflare Dashboard → **Workers & Pages** → **Create** → **Import a repository**，选中你的 Fork 仓库并按 monorepo 目录配置：
+   - **Root directory**：`panel`
+   - **Build watch paths**（可选）：`panel/**`
+   - **Build command**（可选）：`npm run typecheck && npm test`
+   - **Deploy command**：`npx wrangler deploy --keep-vars`
+3. 在 Cloudflare Worker 的 **Settings → Variables and Secrets** 中添加 `INGEST_TOKEN`（Secret）。
+4. （可选自动追更）前往你 Fork 仓库的 **Actions** 标签页启用 **`Sync Fork with Upstream`**（[`.github/workflows/sync-upstream.yml`](.github/workflows/sync-upstream.yml)），它会每天 UTC 04:00 自动从上游同步 `main` 分支并触发 Cloudflare Workers Builds 自动部署；也可随时在 GitHub 页面手动点击 **Sync fork**。
+
+### 方式 3：本地 CLI 手动部署
+
+#### 准备条件
 
 - **Node.js 20+** 与 `npm`
 - 一个 **Cloudflare 账号**（Free Plan 免费计划即可，无需付费 Workers Paid）
 
-### 1. 克隆仓库并安装依赖
+#### 1. 克隆仓库并安装依赖
 
 ```sh
 git clone https://github.com/yvbai233/prts-beacon.git
@@ -96,21 +143,11 @@ cd prts-beacon/panel
 npm install
 ```
 
-### 2. 登录 Cloudflare 并生成/设置密钥
+#### 2. 登录 Cloudflare 并生成/设置密钥
 
 ```sh
 npx wrangler login
-```
-
-生成一段高强度随机 Token（Linux / macOS / Git Bash 下均可用）：
-
-```sh
 openssl rand -hex 32
-```
-
-将该 Token 写入 Worker Secret（**必填**，探针上报与面板删除节点共用此密钥）：
-
-```sh
 npx wrangler secret put INGEST_TOKEN
 ```
 
@@ -120,15 +157,13 @@ npx wrangler secret put INGEST_TOKEN
 > npx wrangler secret put VIEW_TOKEN
 > ```
 
-### 3. 部署 Worker 与静态资源
+#### 3. 部署 Worker 与静态资源
 
 ```sh
 npm run deploy
 ```
 
-首次部署会自动创建 SQLite Durable Object (`MonitorHub`) 迁移 `v1` 并输出默认 Workers 地址（例如 `https://pulse-monitor.<subdomain>.workers.dev`）。
-
-### 4. 绑定自定义域名（强烈推荐）
+#### 4. 绑定自定义域名（强烈推荐）
 
 默认 `*.workers.dev` 在部分网络环境可能访问受限，建议在 Cloudflare 控制台绑定自有域名：
 
@@ -143,12 +178,14 @@ npm run deploy
 
 ```sh
 curl -fsS https://status.example.com/api/health
-# 预期返回: {"ok":true,"ts":...}
+# 预期返回: {"ok":true,"version":"...","configured":true,"ts":...}
 ```
 
 ---
 
 ## 第二步：部署探针端（Linux / Alpine / 容器）
+
+> **快速提示**：在已部署好的面板网页右上角点击 **`+ 接入探针`**，即可打开**交互式命令生成器**（填写节点名称、分组、上报间隔、Ping 模式、是否启用自动更新以及可选 `INGEST_TOKEN`），所有参数**仅在浏览器本地拼接为 POSIX `sh` 命令，绝不上传或保存任何令牌**。
 
 ### 方式 A：通用一键部署脚本（推荐，支持 systemd / OpenRC / 容器）
 
@@ -199,7 +236,8 @@ tail -f /var/log/pulse-probe.log
 | --- | --- | --- |
 | `x86_64` / `amd64` | `pulse-probe-linux-amd64` | 适用于主流 x86 VPS、云服务器、x86 容器 |
 | `aarch64` / `arm64` | `pulse-probe-linux-arm64` | 适用于 ARM VPS、Oracle ARM、树莓派等 |
-| 校验文件 | `SHA256SUMS.txt` | 用于校验下载文件完整性 |
+| 面板发布包 | `panel-bundle.json` | 用于 Worker 无 CI 原地自我热更新（包含打包后脚本与静态资源） |
+| 校验文件 | `SHA256SUMS.txt` | 用于校验上述所有 Release 产物的 SHA-256 完整性 |
 
 #### 1. 下载并校验二进制
 
@@ -326,19 +364,37 @@ install -m 755 "target/${ARCH}-unknown-linux-musl/release/pulse-probe" /usr/loca
   - 关闭自动更新：运行或安装时传入 `--no-auto-update`（或设置环境变量 `AUTO_UPDATE=false`）
 - **面板一键推送全集群立即更新**：点击面板右上角版本按钮打开 **系统与探针自动更新中心**，输入 `INGEST_TOKEN` 点击 **推送探针立即更新**；探针在下一帧 `/api/ingest` 响应（通常 ≤ 5 秒）中收到更新信号后即刻执行检查与热重启。
 
-### 2. 面板端自动部署与浏览器自动重载
+### 2. 面板端自动更新与自动部署（三选一）
 
-- **浏览器无感自动重载**：仪表盘在建连（WebSocket `snapshot` 或 `/api/nodes`）时会校验后端 `panel_version`，一旦 Cloudflare Workers 发布了新版后端，已打开终端的浏览器标签页将在 1.5 秒后自动提示并刷新到新版界面。
-- **GitHub Actions 自动部署 Cloudflare Workers（推荐）**：
-  1. 在 GitHub 仓库进入 **Settings → Secrets and variables → Actions**，添加以下两个 Secrets：
-     - `CLOUDFLARE_API_TOKEN`：拥有 `Workers Scripts: Edit`、`Account Settings: Read`、`Workers Routes: Edit`（如有自定义域路由）权限的 Cloudflare API Token。
-     - `CLOUDFLARE_ACCOUNT_ID`：你的 Cloudflare 账号 ID（Dashboard 右侧栏可复制）。
-  2. 此后每次推送新版本标签（例如 `v1.2.0`）或在 Actions 页面手动运行 [`.github/workflows/deploy-panel.yml`](.github/workflows/deploy-panel.yml) 时，会自动通过 `tsc --noEmit`、`npm test` 并执行 `npx wrangler deploy --keep-vars` 将更新发布到线上（未配置上述 Secrets 时该步骤会自动跳过，不影响其它 CI 检查）。
-- **（可选）从面板 UI 直接一键触发云端部署**：若希望直接在面板里点击 **触发面板自动部署**，请在 Worker Secrets 额外配置拥有 Actions 写权限的 GitHub Token：
-  ```sh
-  npx wrangler secret put GITHUB_DEPLOY_TOKEN
-  ```
-  > 若从自行 Fork 的仓库部署，请同步设置 `UPDATE_REPO`（以及可选的 `GITHUB_DEPLOY_REPO`）环境变量为你的 `<owner>/<repo>`。
+- **浏览器无感自动重载**：仪表盘在建连（WebSocket `snapshot` 或 `/api/nodes`）时会校验后端 `panel_version`，一旦 Cloudflare Workers 更新到新版，已打开终端的浏览器标签页将在 1.5 秒后自动提示并刷新到新版界面。
+
+#### 模式 A：Worker 无 CI 原地自我热更新（无需 Fork / Git / CI）
+
+适合直接部署过代码、不想维护 Fork 或 CI 流水线的用户（需提前了解安全权衡）：
+
+1. 在 Cloudflare 创建仅限账号 **Workers Scripts: Edit** 最小权限的 API Token。
+2. 在 Worker 的 **Settings → Variables and Secrets** 中添加：
+   - `CF_API_TOKEN`（Secret，必填）
+   - `CF_ACCOUNT_ID`（32 位十六进制账号 ID，必填）
+   - `CF_WORKER_NAME`（可选，默认 `pulse-monitor`；若自定义了 Worker 名称需保持一致）
+   - `PANEL_AUTO_UPDATE`（可选，默认 `true`；设为 `false` 可关闭每 6 小时 Cron 自动更新，仅保留面板按钮手动触发）
+3. `panel/wrangler.toml` 已内置 `0 */6 * * *` Cron 触发器：发现上游 GitHub 新 Release 时会自动拉取 `panel-bundle.json` 与 `SHA256SUMS.txt`，校验 SHA-256 与结构合法性、确认目标 Worker 含有 `MonitorHub` 绑定后调用 Cloudflare REST API 原地升级自身并保留 `Secret` / `KV` 等既有绑定；也可在网页 **系统与探针自动更新中心** 点击 **立即热更新面板** 手动触发。
+
+> **安全提示**：与 CI 模式相比，无 CI 模式会把具备 Worker 修改权限的 `CF_API_TOKEN` 存放在 Cloudflare Worker 运行时环境变量中。若对隔离与最小暴露面要求极高，建议优先使用下方的 **模式 B（Workers Builds）** 或 **模式 C（GitHub Actions）**。
+
+#### 模式 B：Fork + Cloudflare Workers Builds + 自动同步上游（无 API Token 推荐）
+
+- 在 GitHub Fork 本仓库、开启 `.github/workflows/sync-upstream.yml` 并接入 Cloudflare Workers Builds（详见第一步方式 2），即可实现全托管零 API Token 自动追更。
+
+#### 模式 C：GitHub Actions 自动部署 Cloudflare Workers
+
+1. 在 GitHub 仓库进入 **Settings → Secrets and variables → Actions**，添加：
+   - `CLOUDFLARE_API_TOKEN`：拥有 `Workers Scripts: Edit`、`Account Settings: Read`、`Workers Routes: Edit`（如有自定义域路由）权限的 Cloudflare API Token。
+   - `CLOUDFLARE_ACCOUNT_ID`：你的 Cloudflare 账号 ID（Dashboard 右侧栏可复制）。
+2. 此后每次推送 `v*` 标签或在 Actions 页面手动运行 [`.github/workflows/deploy-panel.yml`](.github/workflows/deploy-panel.yml) 时，会自动通过 `tsc --noEmit`、`npm test` 并执行 `npx wrangler deploy --keep-vars`。
+3. （可选）在 Worker Secrets 配置 `GITHUB_DEPLOY_TOKEN`（具备 `Actions: Read and write` 权限）后，可在面板直接点击触发工作流。
+
+> 若从自行 Fork 的仓库部署，请同步设置 `UPDATE_REPO`（以及可选的 `GITHUB_DEPLOY_REPO`）环境变量为你的 `<owner>/<repo>`。
 
 ---
 
@@ -370,6 +426,20 @@ install -m 755 "target/${ARCH}-unknown-linux-musl/release/pulse-probe" /usr/loca
 | — | `HOST_OS_RELEASE` | 否 | 自动探测 | 显式指定 `os-release` 文件路径 |
 | — | `NET_IGNORE` | 否 | `lo,docker,veth,br-,cni,podman,flannel,cali,tunl` | 网卡流量统计时忽略的接口名前缀（逗号分隔） |
 
+### 面板端环境变量与密钥
+
+| 变量名 | 类型 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `INGEST_TOKEN` | Secret | 是 | — | 探针上报、删除节点与触发更新共用的 Bearer 密钥 |
+| `VIEW_TOKEN` | Secret | 否 | — | 可选只读面板访问密码 |
+| `CF_API_TOKEN` | Secret | 否 | — | 无 CI 自更新用 Cloudflare Token（需 `Workers Scripts: Edit`） |
+| `CF_ACCOUNT_ID` | Env/Secret | 否 | — | 无 CI 自更新用 32 位 Cloudflare 账号 ID |
+| `CF_WORKER_NAME` | Env | 否 | `"pulse-monitor"` | 无 CI 自更新目标 Worker 名称 |
+| `PANEL_AUTO_UPDATE` | Env | 否 | `"true"` | 设为 `"false"` 可禁用 Cron 定时自更新 |
+| `UPDATE_REPO` | Env | 否 | `"yvbai233/prts-beacon"` | 检查新 Release 的 GitHub 仓库 |
+| `GITHUB_DEPLOY_TOKEN` | Secret | 否 | — | 通过面板按钮触发 GitHub Actions `deploy-panel.yml` |
+| `GITHUB_DEPLOY_REPO` / `_WORKFLOW` / `_REF` | Env | 否 | 上游 / `deploy-panel.yml` / `main` | 覆盖 GitHub Actions 触发目标 |
+
 ---
 
 ## API 接口与日常运维
@@ -378,12 +448,12 @@ install -m 755 "target/${ARCH}-unknown-linux-musl/release/pulse-probe" /usr/loca
 
 | 方法与路径 | 鉴权方式 | 说明 |
 | --- | --- | --- |
-| `GET /api/health` | 无 | 健康检查，返回 `{ ok: true, version, ts }` |
+| `GET /api/health` | 无 | 健康检查，返回 `{ ok: true, version, configured, ts }` |
 | `GET /api/nodes` | 若设 `VIEW_TOKEN` 则需 `Authorization: Bearer` | 获取全部节点最新状态、60 点历史数据、`panel_version` 与更新轮次 |
 | `GET /api/ws` | 若设 `VIEW_TOKEN` 则需 Bearer 或子协议传递；禁止跨站 Origin | 实时推送初始快照及 5s 增量状态 |
-| `GET /api/update/status` | 若设 `VIEW_TOKEN` 则需 `Authorization: Bearer` | 查询 GitHub 最新正式版与面板对比（30 分钟缓存，`?refresh=1` 强制刷新） |
+| `GET /api/update/status` | 若设 `VIEW_TOKEN` 则需 `Authorization: Bearer` | 查询最新 Release、当前面板更新模式与最近更新记录 |
 | `POST /api/update/probes` | 必须 `Authorization: Bearer <INGEST_TOKEN>` | 递增 DO `probe_update_epoch`，通知在线探针在下次上报后立即自更新 |
-| `POST /api/update/panel` | 必须 `Authorization: Bearer <INGEST_TOKEN>` | 当已设 `GITHUB_DEPLOY_TOKEN` 时触发 GitHub Actions `deploy-panel.yml` 自动部署 |
+| `POST /api/update/panel` | 必须 `Authorization: Bearer <INGEST_TOKEN>` | 按配置优先级执行无 CI 原地热更新或触发 GitHub Actions `deploy-panel.yml`（支持 `?force=1`） |
 | `POST /api/ingest` | 必须 `Authorization: Bearer <INGEST_TOKEN>` | 接收探针遥测 JSON（单次上限 `16 KiB`），并在开启更新推送时返回 `update_epoch` |
 | `DELETE /api/nodes/:id` | 必须 `Authorization: Bearer <INGEST_TOKEN>` | 永久删除指定节点及其历史记录 |
 
@@ -402,9 +472,10 @@ install -m 755 "target/${ARCH}-unknown-linux-musl/release/pulse-probe" /usr/loca
 
 ```sh
 cd panel
-npm run dev        # 启动本地 Wrangler 开发调试环境
-npm run typecheck  # 运行 TypeScript 类型检查 (tsc --noEmit)
-npm test           # 运行 Payload 校验与工具函数单元测试 (node --test)
+npm run dev          # 启动本地 Wrangler 开发调试环境
+npm run typecheck    # 运行 TypeScript 类型检查 (tsc --noEmit)
+npm test             # 运行 Payload 校验与自更新核心单元测试 (node --test)
+npm run pack:bundle  # 构建可用于无 CI 热更新的 panel-bundle.json 产物
 ```
 
 版本变更记录见 [`CHANGELOG.md`](CHANGELOG.md)。本项目基于 **[GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE)** 开源：允许自由使用、修改与分发；若将修改版本部署为网络服务对外提供使用，需以相同协议开源对应的后端与前端完整源代码。

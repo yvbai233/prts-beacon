@@ -42,6 +42,17 @@ jobs:
       - name: Run unit tests
         run: npm test
 
+      - name: Pack panel release bundle
+        run: |
+          npm run pack:bundle
+          node -e "const fs = require('fs'); const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8')); const bundle = JSON.parse(fs.readFileSync('panel-bundle.json', 'utf8')); if (bundle.format !== 1 || bundle.version !== pkg.version || !bundle.script) { throw new Error('Bundle validation failed'); }"
+
+      - name: Upload panel release bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: panel-bundle
+          path: panel/panel-bundle.json
+
   build-probe:
     runs-on: ${{ matrix.runner }}
     needs: verify-panel
@@ -110,7 +121,8 @@ jobs:
       - name: Generate SHA256 checksums
         run: |
           chmod +x pulse-probe-linux-*
-          sha256sum pulse-probe-linux-* > SHA256SUMS.txt
+          ls -lh pulse-probe-linux-* panel-bundle.json
+          sha256sum pulse-probe-linux-* panel-bundle.json > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Upload combined release artifact
@@ -120,6 +132,7 @@ jobs:
           path: |
             pulse-probe-linux-amd64
             pulse-probe-linux-arm64
+            panel-bundle.json
             SHA256SUMS.txt
 
       - name: Publish to GitHub Releases
@@ -132,4 +145,5 @@ jobs:
           files: |
             pulse-probe-linux-amd64
             pulse-probe-linux-arm64
+            panel-bundle.json
             SHA256SUMS.txt

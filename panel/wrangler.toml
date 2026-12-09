@@ -17,6 +17,9 @@ bindings = [
 tag = "v1"
 new_sqlite_classes = ["MonitorHub"]
 
+[triggers]
+crons = ["0 */6 * * *"]
+
 [observability]
 enabled = true
 

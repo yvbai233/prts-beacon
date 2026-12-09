@@ -10,6 +10,20 @@ export interface Env {
   GITHUB_DEPLOY_REPO?: string;
   GITHUB_DEPLOY_WORKFLOW?: string;
   GITHUB_DEPLOY_REF?: string;
+  CF_API_TOKEN?: string;
+  CF_ACCOUNT_ID?: string;
+  CF_WORKER_NAME?: string;
+  PANEL_AUTO_UPDATE?: string;
+}
+
+export interface PanelUpdateRecord {
+  status: "updated" | "already_latest" | "failed";
+  trigger: "cron" | "manual";
+  mode: "self-update" | "github-actions";
+  from_version: string;
+  to_version: string | null;
+  ts: number;
+  error: string | null;
 }
 
 export interface CpuMetrics {

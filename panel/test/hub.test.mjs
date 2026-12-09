@@ -7,6 +7,18 @@ import {
   isValidRepoSlug,
   parseSemver,
 } from "../src/version.ts";
+import { blake3Hex, cloudflareAssetHash } from "../scripts/blake3.mjs";
+import {
+  buildWorkerMetadata,
+  isCronAutoUpdateEnabled,
+  isSelfUpdateConfigured,
+  isSingleAssetUploadJwt,
+  parseSha256Sums,
+  performWorkerSelfUpdate,
+  resolveWorkerName,
+  sha256Hex,
+  validatePanelBundle,
+} from "../src/self-update.ts";
 
 function makeValidPayload(overrides = {}) {
   return {
@@ -231,4 +243,292 @@ test("version helpers validate semver, repo slugs, and GitHub release tags", () 
     "v1.2.3"
   );
   assert.equal(extractReleaseTagFromLocation("https://github.com/yvbai233/prts-beacon"), null);
+});
+
+function encodeFakeJwt(payloadObj) {
+  const b64url = (obj) =>
+    Buffer.from(JSON.stringify(obj), "utf8")
+      .toString("base64")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+  return `${b64url({ alg: "HS256", typ: "JWT" })}.${b64url(payloadObj)}.sig`;
+}
+
+function makeTestBundle(overrides = {}) {
+  const html = "<!doctype html><html></html>";
+  const css = "body{}";
+  const js = "console.log('1.2.0');";
+  const files = {
+    "/index.html": { bytes: Buffer.from(html, "utf8"), ext: "html", ct: "text/html; charset=utf-8" },
+    "/styles.css": { bytes: Buffer.from(css, "utf8"), ext: "css", ct: "text/css; charset=utf-8" },
+    "/app.js": { bytes: Buffer.from(js, "utf8"), ext: "js", ct: "text/javascript; charset=utf-8" },
+  };
+  const manifest = {};
+  const assets = {};
+  for (const [webPath, info] of Object.entries(files)) {
+    const hash = cloudflareAssetHash(info.bytes, info.ext);
+    manifest[webPath] = { hash, size: info.bytes.byteLength };
+    assets[hash] = {
+      base64: info.bytes.toString("base64"),
+      size: info.bytes.byteLength,
+      content_type: info.ct,
+    };
+  }
+  return {
+    format: 1,
+    version: "1.2.0",
+    main_module: "index.js",
+    compatibility_date: "2025-04-01",
+    script: "export class MonitorHub {}\nexport default { async fetch() {} };",
+    manifest,
+    assets,
+    assets_config: {
+      run_worker_first: ["/api/*"],
+      _headers: "/*\n  X-Content-Type-Options: nosniff\n",
+    },
+    ...overrides,
+  };
+}
+
+test("blake3Hex matches official BLAKE3 vectors and deterministic multi-chunk hashing", () => {
+  assert.equal(
+    blake3Hex(""),
+    "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+  );
+  assert.equal(
+    blake3Hex("abc"),
+    "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+  );
+
+  const bigA = new Uint8Array(3500);
+  for (let i = 0; i < bigA.length; i++) bigA[i] = i & 0xff;
+  const bigB = Uint8Array.from(bigA);
+  bigB[2500] ^= 0x01;
+
+  const hA1 = blake3Hex(bigA);
+  const hA2 = blake3Hex(bigA);
+  const hB = blake3Hex(bigB);
+  assert.equal(hA1.length, 64);
+  assert.equal(hA1, hA2);
+  assert.notEqual(hA1, hB);
+  assert.equal(cloudflareAssetHash(bigA, "js").length, 32);
+});
+
+test("self-update helpers validate env, SHA256SUMS, JWT mode, bundles, and metadata", () => {
+  assert.equal(isSelfUpdateConfigured({ CF_API_TOKEN: "tok", CF_ACCOUNT_ID: "a".repeat(32) }), true);
+  assert.equal(isSelfUpdateConfigured({ CF_API_TOKEN: "tok" }), false);
+  assert.equal(isCronAutoUpdateEnabled({ CF_API_TOKEN: "tok", CF_ACCOUNT_ID: "a".repeat(32) }), true);
+  assert.equal(
+    isCronAutoUpdateEnabled({
+      CF_API_TOKEN: "tok",
+      CF_ACCOUNT_ID: "a".repeat(32),
+      PANEL_AUTO_UPDATE: "false",
+    }),
+    false
+  );
+  assert.equal(resolveWorkerName({}), "pulse-monitor");
+  assert.equal(resolveWorkerName({ CF_WORKER_NAME: "my-monitor_01" }), "my-monitor_01");
+  assert.equal(resolveWorkerName({ CF_WORKER_NAME: "../bad" }), null);
+
+  const sums = [
+    `${"a".repeat(64)}  pulse-probe-linux-amd64`,
+    `${"b".repeat(64)} *./panel-bundle.json`,
+  ].join("\n");
+  assert.equal(parseSha256Sums(sums, "panel-bundle.json"), "b".repeat(64));
+  assert.equal(parseSha256Sums(sums, "missing.json"), null);
+
+  assert.equal(isSingleAssetUploadJwt(encodeFakeJwt({ wrangler_single_asset_uploads: true })), true);
+  assert.equal(isSingleAssetUploadJwt(encodeFakeJwt({ wrangler_single_asset_uploads: false })), false);
+
+  const valid = makeTestBundle();
+  assert.ok(validatePanelBundle(valid, "1.2.0"));
+  assert.equal(validatePanelBundle(valid, "1.3.0"), null);
+  assert.equal(validatePanelBundle({ ...valid, script: "export default {};" }, "1.2.0"), null);
+  const missingIndex = { ...valid, manifest: { ...valid.manifest } };
+  delete missingIndex.manifest["/index.html"];
+  assert.equal(validatePanelBundle(missingIndex, "1.2.0"), null);
+
+  const meta = buildWorkerMetadata(
+    valid,
+    "comp-jwt",
+    { name: "MONITOR_HUB", class_name: "MonitorHub", namespace_id: "ns123" },
+    ["nodejs_compat"],
+    "1.2.0"
+  );
+  assert.deepEqual(meta.keep_bindings, ["secret_text", "secret_key", "plain_text", "json"]);
+  assert.deepEqual(meta.code_update_strategy, { mode: "immediate" });
+  assert.equal(meta.assets.jwt, "comp-jwt");
+});
+
+test("performWorkerSelfUpdate completes bulk asset + immediate DO upload on valid release", async () => {
+  const bundle = makeTestBundle();
+  const bundleJson = JSON.stringify(bundle);
+  const bundleHash = await sha256Hex(Buffer.from(bundleJson, "utf8"));
+  const sumsText = `${bundleHash}  panel-bundle.json\n`;
+  const allHashes = Object.values(bundle.manifest).map((m) => m.hash);
+
+  const calls = [];
+  const mockFetch = async (url, init = {}) => {
+    const u = String(url);
+    calls.push({ method: init.method || "GET", url: u, headers: init.headers, body: init.body });
+
+    if (u.endsWith("/SHA256SUMS.txt")) {
+      return new Response(sumsText, { status: 200 });
+    }
+    if (u.endsWith("/panel-bundle.json")) {
+      return new Response(bundleJson, { status: 200 });
+    }
+    if (u.endsWith("/workers/scripts/pulse-monitor/settings")) {
+      return Response.json({
+        success: true,
+        result: {
+          compatibility_flags: [],
+          bindings: [
+            { type: "durable_object_namespace", name: "MONITOR_HUB", class_name: "MonitorHub", namespace_id: "ns-do-1" },
+          ],
+        },
+      });
+    }
+    if (u.endsWith("/workers/scripts/pulse-monitor/assets-upload-session")) {
+      return Response.json({
+        success: true,
+        result: {
+          jwt: encodeFakeJwt({ sub: "bulk" }),
+          buckets: [allHashes],
+        },
+      });
+    }
+    if (u.endsWith("/workers/assets/upload?base64=true")) {
+      assert.ok(init.body instanceof FormData);
+      return Response.json({ success: true, result: { jwt: "final-completion-jwt" } });
+    }
+    if (init.method === "PUT" && u.endsWith("/workers/scripts/pulse-monitor")) {
+      assert.ok(init.body instanceof FormData);
+      const metaBlob = init.body.get("metadata");
+      const metaObj = JSON.parse(await metaBlob.text());
+      assert.equal(metaObj.assets.jwt, "final-completion-jwt");
+      assert.deepEqual(metaObj.code_update_strategy, { mode: "immediate" });
+      assert.ok(metaObj.keep_bindings.includes("secret_text"));
+      return Response.json({ success: true, result: { id: "pulse-monitor" } });
+    }
+    return new Response("Unexpected URL: " + u, { status: 500 });
+  };
+
+  const res = await performWorkerSelfUpdate({
+    env: { CF_API_TOKEN: "cf-secret-tok", CF_ACCOUNT_ID: "0123456789abcdef0123456789abcdef" },
+    currentVersion: "1.1.0",
+    repo: "yvbai233/prts-beacon",
+    targetVersion: "1.2.0",
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.from_version, "1.1.0");
+  assert.equal(res.to_version, "1.2.0");
+  assert.equal(res.uploaded_assets, 3);
+  assert.equal(calls.filter((c) => c.method === "PUT").length, 1);
+});
+
+test("performWorkerSelfUpdate supports single-asset upload JWT and zero-bucket cache hit", async () => {
+  const bundle = makeTestBundle();
+  const bundleJson = JSON.stringify(bundle);
+  const bundleHash = await sha256Hex(Buffer.from(bundleJson, "utf8"));
+  const sumsText = `${bundleHash}  panel-bundle.json\n`;
+  const oneHash = bundle.manifest["/app.js"].hash;
+
+  for (const singleMode of [true, false]) {
+    const calls = [];
+    const mockFetch = async (url, init = {}) => {
+      const u = String(url);
+      calls.push({ method: init.method || "GET", url: u });
+      if (u.endsWith("/SHA256SUMS.txt")) return new Response(sumsText, { status: 200 });
+      if (u.endsWith("/panel-bundle.json")) return new Response(bundleJson, { status: 200 });
+      if (u.endsWith("/settings")) {
+        return Response.json({
+          success: true,
+          result: {
+            bindings: [{ type: "durable_object_namespace", name: "MONITOR_HUB", class_name: "MonitorHub", namespace_id: "ns1" }],
+          },
+        });
+      }
+      if (u.endsWith("/assets-upload-session")) {
+        return Response.json({
+          success: true,
+          result: {
+            jwt: singleMode ? encodeFakeJwt({ wrangler_single_asset_uploads: true }) : "cached-completion-jwt",
+            buckets: singleMode ? [[oneHash]] : [],
+          },
+        });
+      }
+      if (u.includes(`/workers/assets/upload/${oneHash}`)) {
+        return Response.json({ success: true, result: { jwt: "single-done-jwt" } });
+      }
+      if (init.method === "PUT" && u.endsWith("/workers/scripts/pulse-monitor")) {
+        const metaObj = JSON.parse(await init.body.get("metadata").text());
+        assert.equal(metaObj.assets.jwt, singleMode ? "single-done-jwt" : "cached-completion-jwt");
+        return Response.json({ success: true, result: { id: "pulse-monitor" } });
+      }
+      return new Response("Unexpected: " + u, { status: 500 });
+    };
+
+    const res = await performWorkerSelfUpdate({
+      env: { CF_API_TOKEN: "tok", CF_ACCOUNT_ID: "a".repeat(32) },
+      currentVersion: "1.1.0",
+      repo: "yvbai233/prts-beacon",
+      targetVersion: "1.2.0",
+      fetchImpl: mockFetch,
+    });
+    assert.equal(res.uploaded_assets, singleMode ? 1 : 0);
+  }
+});
+
+test("performWorkerSelfUpdate aborts on SHA-256 mismatch or missing MONITOR_HUB binding", async () => {
+  const bundle = makeTestBundle();
+  const bundleJson = JSON.stringify(bundle);
+  const badSums = `${"f".repeat(64)}  panel-bundle.json\n`;
+  let cfCalled = false;
+
+  await assert.rejects(
+    () =>
+      performWorkerSelfUpdate({
+        env: { CF_API_TOKEN: "super-secret-cf-token", CF_ACCOUNT_ID: "a".repeat(32) },
+        currentVersion: "1.1.0",
+        repo: "yvbai233/prts-beacon",
+        targetVersion: "1.2.0",
+        fetchImpl: async (url) => {
+          const u = String(url);
+          if (u.includes("api.cloudflare.com")) cfCalled = true;
+          if (u.endsWith("/SHA256SUMS.txt")) return new Response(badSums, { status: 200 });
+          if (u.endsWith("/panel-bundle.json")) return new Response(bundleJson, { status: 200 });
+          return new Response("Unexpected", { status: 500 });
+        },
+      }),
+    /SHA-256 mismatch/
+  );
+  assert.equal(cfCalled, false);
+
+  const validHash = await sha256Hex(Buffer.from(bundleJson, "utf8"));
+  let putCalled = false;
+  await assert.rejects(
+    () =>
+      performWorkerSelfUpdate({
+        env: { CF_API_TOKEN: "super-secret-cf-token", CF_ACCOUNT_ID: "a".repeat(32) },
+        currentVersion: "1.1.0",
+        repo: "yvbai233/prts-beacon",
+        targetVersion: "1.2.0",
+        fetchImpl: async (url, init = {}) => {
+          const u = String(url);
+          if (init.method === "PUT") putCalled = true;
+          if (u.endsWith("/SHA256SUMS.txt")) return new Response(`${validHash}  panel-bundle.json\n`, { status: 200 });
+          if (u.endsWith("/panel-bundle.json")) return new Response(bundleJson, { status: 200 });
+          if (u.endsWith("/settings")) {
+            return Response.json({ success: true, result: { bindings: [{ type: "assets", name: "ASSETS" }] } });
+          }
+          return new Response("Unexpected", { status: 500 });
+        },
+      }),
+    /missing MONITOR_HUB Durable Object binding/
+  );
+  assert.equal(putCalled, false);
 });
