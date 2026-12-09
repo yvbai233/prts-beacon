@@ -43,6 +43,7 @@
     updateStatus: null,
     updateChecking: false,
     updateCheckTimer: null,
+    hotReloadScheduled: false,
   };
 
   const els = {
@@ -251,13 +252,20 @@
   }
 
   function checkPanelHotReload(serverVersion) {
-    if (!serverVersion || serverVersion === APP_VERSION) return;
+    if (
+      state.hotReloadScheduled ||
+      !serverVersion ||
+      !isNewerSemver(APP_VERSION, serverVersion)
+    ) {
+      return;
+    }
     try {
       if (sessionStorage.getItem("prts_reloaded_ver") === serverVersion) return;
       sessionStorage.setItem("prts_reloaded_ver", serverVersion);
     } catch {
       // Ignore storage access errors
     }
+    state.hotReloadScheduled = true;
     if (els.reloadBanner && els.reloadMsg) {
       els.reloadMsg.textContent = `[SYS_UPDATE] 面板后端已更新至 v${serverVersion}，1.5 秒后自动重载界面...`;
       els.reloadBanner.hidden = false;
@@ -293,12 +301,14 @@
       }
     }
 
-    const panelHasUpdate = Boolean(status && status.update_available);
+    const panelHasUpdate = Boolean(latestVer && isNewerSemver(APP_VERSION, latestVer));
     const hasAnyUpdate = panelHasUpdate || outdatedCount > 0;
 
     els.updateBtn.classList.toggle("has-update", hasAnyUpdate);
-    if (hasAnyUpdate && latestVer) {
+    if (panelHasUpdate && latestVer) {
       els.updateBtn.textContent = `v${APP_VERSION} -> v${latestVer}`;
+    } else if (outdatedCount > 0 && latestVer) {
+      els.updateBtn.textContent = `v${APP_VERSION} · 探针可更`;
     } else {
       els.updateBtn.textContent = `v${APP_VERSION}`;
     }
@@ -307,7 +317,7 @@
       if (state.updateChecking && !status) {
         els.updatePanelStatus.textContent = `当前 v${APP_VERSION} · 正在检测 GitHub Releases...`;
       } else if (status && status.latest_version) {
-        els.updatePanelStatus.textContent = status.update_available
+        els.updatePanelStatus.textContent = panelHasUpdate
           ? `当前 v${APP_VERSION} · 发现新版 v${status.latest_version}`
           : `当前 v${APP_VERSION} · 已是最新 (v${status.latest_version})`;
       } else if (status && status.error) {
@@ -398,6 +408,9 @@
       const res = await fetch(`/api/update/status${query}`, { headers });
       if (res.ok) {
         state.updateStatus = await res.json();
+        if (state.updateStatus?.panel_version) {
+          checkPanelHotReload(state.updateStatus.panel_version);
+        }
       }
     } catch {
       // Non-fatal background update check
@@ -830,12 +843,16 @@
   }
 
   async function checkPanelSetupHealth() {
-    if (!els.setupBanner) return;
     try {
       const res = await fetch("/api/health");
       if (!res.ok) return;
       const health = await res.json();
-      els.setupBanner.hidden = health.configured !== false;
+      if (els.setupBanner) {
+        els.setupBanner.hidden = health.configured !== false;
+      }
+      if (health.version) {
+        checkPanelHotReload(health.version);
+      }
     } catch {
       // Ignore transient network errors on initial health probe
     }
