@@ -16,9 +16,6 @@ permissions:
 jobs:
   deploy-panel:
     runs-on: ubuntu-24.04
-    defaults:
-      run:
-        working-directory: panel
     steps:
       - name: Check Cloudflare secrets
         id: check
@@ -52,18 +49,22 @@ jobs:
 
       - name: Install dependencies
         if: steps.check.outputs.enabled == 'true'
+        working-directory: panel
         run: npm ci
 
       - name: TypeScript typecheck
         if: steps.check.outputs.enabled == 'true'
+        working-directory: panel
         run: npm run typecheck
 
       - name: Run unit tests
         if: steps.check.outputs.enabled == 'true'
+        working-directory: panel
         run: npm test
 
       - name: Deploy Worker & Static Assets
         if: steps.check.outputs.enabled == 'true'
+        working-directory: panel
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
