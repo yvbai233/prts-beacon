@@ -10,6 +10,9 @@ NODE_GROUP="${NODE_GROUP:-default}"
 REPORT_INTERVAL_SECS="${REPORT_INTERVAL_SECS:-5}"
 PING_TARGETS="${PING_TARGETS:-}"
 PING_TIMEOUT_MS="${PING_TIMEOUT_MS:-}"
+AUTO_UPDATE="${AUTO_UPDATE:-}"
+AUTO_UPDATE_INTERVAL_SECS="${AUTO_UPDATE_INTERVAL_SECS:-}"
+UPDATE_REPO="${UPDATE_REPO:-}"
 BIN_DEST="${BIN_DEST:-/usr/local/bin/pulse-probe}"
 LOCAL_BIN="${LOCAL_BIN:-}"
 
@@ -113,6 +116,15 @@ EOF
   if [ -n "${PING_TIMEOUT_MS}" ]; then
     printf 'PING_TIMEOUT_MS="%s"\n' "${PING_TIMEOUT_MS}" >> /etc/conf.d/pulse-probe
   fi
+  if [ -n "${AUTO_UPDATE}" ]; then
+    printf 'AUTO_UPDATE="%s"\n' "${AUTO_UPDATE}" >> /etc/conf.d/pulse-probe
+  fi
+  if [ -n "${AUTO_UPDATE_INTERVAL_SECS}" ]; then
+    printf 'AUTO_UPDATE_INTERVAL_SECS="%s"\n' "${AUTO_UPDATE_INTERVAL_SECS}" >> /etc/conf.d/pulse-probe
+  fi
+  if [ -n "${UPDATE_REPO}" ]; then
+    printf 'UPDATE_REPO="%s"\n' "${UPDATE_REPO}" >> /etc/conf.d/pulse-probe
+  fi
   chmod 600 /etc/conf.d/pulse-probe
 
   cat > /etc/init.d/pulse-probe <<'EOF'
@@ -147,7 +159,7 @@ EOF
 fi
 
 # Minimal Alpine / Podman container without OpenRC init: start in background or foreground.
-export PANEL_URL INGEST_TOKEN NODE_ID NODE_NAME NODE_GROUP REPORT_INTERVAL_SECS PING_TARGETS PING_TIMEOUT_MS
+export PANEL_URL INGEST_TOKEN NODE_ID NODE_NAME NODE_GROUP REPORT_INTERVAL_SECS PING_TARGETS PING_TIMEOUT_MS AUTO_UPDATE AUTO_UPDATE_INTERVAL_SECS UPDATE_REPO
 if [ "${FOREGROUND:-0}" = "1" ]; then
   exec "${BIN_DEST}"
 fi

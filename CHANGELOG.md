@@ -2,6 +2,29 @@
 
 本项目遵循 [语义化版本规范 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [v1.1.0] - 2026-12-09
+
+为探针端与面板端全面引入自动更新能力。
+
+### 探针端 (`probe/`)
+- **内置纯 Rust 自更新引擎 (`src/updater.rs`)**：
+  - 后台周期性（默认每 `6` 小时，含 `60–120` 秒启动随机抖动）检测 GitHub `/releases/latest` 正式版本；
+  - 拉取同版本 `SHA256SUMS.txt` 并用内置 FIPS 180-4 SHA-256 严格校验二进制完整性、验证 Linux ELF 魔数及执行 `--version` 冒烟测试；
+  - 原子重命名替换二进制并通过 `libc::execv` 原地替换进程映像，**在 systemd / OpenRC / 容器 PID 1 下保持原 PID 无缝热重启**；
+  - 新增 `--auto-update` / `--no-auto-update`、`--update-interval`、`--update-repo`、`--self-update` 参数与对应环境变量，并在 `probe/install.sh` / `probe/install-alpine.sh` 同步支持。
+- **版本上报与即时推送响应**：遥测载荷新增 `version` 字段；接收 `/api/ingest` 响应中的 `update_epoch` 增量变化，实现面板点击「推送探针立即更新」后约 `5` 秒内触发全集群更新。
+
+### 面板端 (`panel/`)
+- **版本感知与更新中心 UI**：
+  - `/api/health`、`/api/nodes` 与 WebSocket `snapshot` 携带 `panel_version`；节点总览与详情档案直观展示探针版本；
+  - 浏览器检测到后端 `panel_version` 升级后展示 `[SYS_UPDATE]` 提示并在 `1.5` 秒后自动刷新界面加载新版资源；
+  - 顶栏新增版本徽标与可展开的 **系统与探针自动更新中心**（支持 30 分钟缓存的 GitHub Releases 比对、`INGEST_TOKEN` 鉴权的「推送探针立即更新」及「触发面板自动部署」）。
+- **自动化部署流水线 (`.github/workflows/deploy-panel.yml`)**：
+  - 支持在配置 `CLOUDFLARE_API_TOKEN` 与 `CLOUDFLARE_ACCOUNT_ID` Secrets 后，于发布 `v*` 标签或手动调度时自动测试并执行 `npx wrangler deploy --keep-vars`；未配置 Secrets 时自动跳过不阻断 Fork CI；
+  - `build-probe.yml` 同步启用 `cargo test --target ...` 验证全部 Rust 单元测试，并更新 `wrangler.toml` 启用 `keep_vars` 与 Workers Observability。
+
+---
+
 ## [v1.0.0] - 2026-12-08
 
 PRTS Beacon 首个正式稳定版发布。

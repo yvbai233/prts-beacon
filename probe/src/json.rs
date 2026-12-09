@@ -45,6 +45,7 @@ pub struct MetricsPayload<'a> {
     pub uptime: u64,
     pub os: &'a str,
     pub arch: &'a str,
+    pub version: &'a str,
     pub cpu: CpuMetrics,
     pub mem: MemMetrics,
     pub disk: DiskMetrics,
@@ -91,6 +92,8 @@ pub fn serialize_payload(p: &MetricsPayload<'_>, buf: &mut String) {
     push_escaped_str(buf, p.os);
     buf.push_str(",\"arch\":");
     push_escaped_str(buf, p.arch);
+    buf.push_str(",\"version\":");
+    push_escaped_str(buf, p.version);
 
     buf.push_str(",\"cpu\":{\"usage\":");
     push_f64_2(buf, p.cpu.usage);

@@ -8,6 +8,7 @@ import {
   isValidNodeId,
   validateProbePayload,
 } from "./types";
+import { PANEL_VERSION } from "./version";
 
 const MAX_HISTORY_POINTS = 60;
 const MAX_INGEST_BYTES = 16384;
@@ -131,6 +132,7 @@ function parseHistoryJson(raw: string | undefined): HistoryPoint[] {
 
 export class MonitorHub extends DurableObject<Env> {
   private history: Map<string, HistoryPoint[]> = new Map();
+  private probeUpdateEpoch: number | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -145,6 +147,12 @@ export class MonitorHub extends DurableObject<Env> {
         last_seen INTEGER NOT NULL,
         latest_json TEXT NOT NULL,
         history_json TEXT NOT NULL DEFAULT '[]'
+      )
+    `);
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
       )
     `);
 
@@ -172,7 +180,14 @@ export class MonitorHub extends DurableObject<Env> {
       return Response.json({
         nodes: snapshot.nodes,
         history: snapshot.history,
+        panel_version: snapshot.panel_version,
+        probe_update_epoch: snapshot.probe_update_epoch,
       });
+    }
+
+    if (request.method === "POST" && path === "/trigger-probe-update") {
+      const epoch = this.bumpProbeUpdateEpoch();
+      return Response.json({ ok: true, update_epoch: epoch });
     }
 
     if (request.method === "DELETE" && path.startsWith("/nodes/")) {
@@ -307,7 +322,36 @@ export class MonitorHub extends DurableObject<Env> {
       point,
     });
 
-    return Response.json({ ok: true });
+    const updateEpoch = this.getProbeUpdateEpoch();
+    return Response.json({
+      ok: true,
+      ...(updateEpoch > 0 ? { update_epoch: updateEpoch } : {}),
+    });
+  }
+
+  private getProbeUpdateEpoch(): number {
+    if (this.probeUpdateEpoch !== null) {
+      return this.probeUpdateEpoch;
+    }
+    const rows = this.ctx.storage.sql
+      .exec<{ value: string }>("SELECT value FROM meta WHERE key = 'probe_update_epoch'")
+      .toArray();
+    const parsed = rows.length > 0 ? Number(rows[0].value) : 0;
+    const epoch =
+      Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
+    this.probeUpdateEpoch = epoch;
+    return epoch;
+  }
+
+  private bumpProbeUpdateEpoch(): number {
+    const next = Math.max(Date.now(), this.getProbeUpdateEpoch() + 1);
+    this.ctx.storage.sql.exec(
+      `INSERT INTO meta (key, value) VALUES ('probe_update_epoch', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      String(next)
+    );
+    this.probeUpdateEpoch = next;
+    return next;
   }
 
   private handleDeleteNode(id: string): Response {
@@ -406,6 +450,8 @@ export class MonitorHub extends DurableObject<Env> {
       type: "snapshot",
       nodes,
       history: historyObj,
+      panel_version: PANEL_VERSION,
+      probe_update_epoch: this.getProbeUpdateEpoch(),
     };
   }
 

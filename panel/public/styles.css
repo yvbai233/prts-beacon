@@ -561,6 +561,115 @@ body {
   outline-offset: 2px;
 }
 
+.btn-update.has-update {
+  color: var(--orange);
+  box-shadow: inset 0 0 0 1px rgba(255, 102, 0, 0.72);
+  background: rgba(255, 102, 0, 0.12);
+}
+
+.btn-update.has-update:hover {
+  background: var(--orange);
+  color: var(--bg-obsidian);
+}
+
+/* Reload & Auto-Update Center */
+.reload-banner {
+  margin-top: 14px;
+  padding: 10px 16px;
+  border-color: var(--cyan);
+  background: rgba(0, 240, 255, 0.08);
+}
+
+.reload-msg {
+  font-size: 12px;
+  color: var(--cyan);
+}
+
+.update-panel {
+  margin-top: 14px;
+  background: var(--bg-obsidian);
+}
+
+.update-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.update-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-bottom: 1px solid var(--border-steel);
+}
+
+.update-card {
+  padding: 12px 16px;
+  border-right: 1px solid var(--border-steel);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--bg-charcoal);
+}
+
+.update-card:last-child {
+  border-right: none;
+}
+
+.update-card-label {
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  color: var(--ink-35);
+}
+
+.update-meta-row {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-100);
+}
+
+.update-link {
+  font-size: 11px;
+  color: var(--cyan);
+  text-decoration: none;
+  width: fit-content;
+}
+
+.update-link:hover {
+  text-decoration: underline;
+}
+
+.update-sub {
+  font-size: 11px;
+  color: var(--ink-60);
+}
+
+.update-action-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 16px;
+  background: var(--bg-slate);
+}
+
+.update-token-wrap {
+  flex: 1 1 260px;
+  max-width: 380px;
+}
+
+.update-feedback {
+  font-size: 11px;
+  color: var(--ink-60);
+}
+
+.update-feedback.is-ok {
+  color: var(--cyan);
+}
+
+.update-feedback.is-error {
+  color: var(--crimson);
+}
+
 /* Auth Banner */
 .auth-banner {
   margin-top: 14px;
@@ -1239,6 +1348,19 @@ body {
 
   .spec-item {
     border-right: none;
+  }
+
+  .update-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .update-card {
+    border-right: none;
+    border-bottom: 1px solid var(--border-steel);
+  }
+
+  .update-card:last-child {
+    border-bottom: none;
   }
 }
 

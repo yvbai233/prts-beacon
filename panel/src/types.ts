@@ -5,6 +5,11 @@ export interface Env {
   ASSETS: Fetcher;
   INGEST_TOKEN: string;
   VIEW_TOKEN?: string;
+  UPDATE_REPO?: string;
+  GITHUB_DEPLOY_TOKEN?: string;
+  GITHUB_DEPLOY_REPO?: string;
+  GITHUB_DEPLOY_WORKFLOW?: string;
+  GITHUB_DEPLOY_REF?: string;
 }
 
 export interface CpuMetrics {
@@ -51,6 +56,7 @@ export interface ProbePayload {
   uptime: number;
   os: string;
   arch: string;
+  version?: string;
   cpu: CpuMetrics;
   mem: MemMetrics;
   disk: DiskMetrics;
@@ -77,6 +83,8 @@ export type ServerMessage =
       type: "snapshot";
       nodes: NodeState[];
       history: Record<string, HistoryPoint[]>;
+      panel_version?: string;
+      probe_update_epoch?: number;
     }
   | {
       type: "update";
@@ -269,6 +277,8 @@ export function validateProbePayload(raw: unknown): ProbePayload | null {
   const diskTotal = Math.floor(disk.total);
   const diskUsed = Math.min(Math.floor(disk.used), diskTotal);
 
+  const version = clampStr(raw.version, "", 32);
+
   return {
     id,
     name: clampStr(raw.name, id, 64),
@@ -277,6 +287,7 @@ export function validateProbePayload(raw: unknown): ProbePayload | null {
     uptime: Math.floor(raw.uptime),
     os: clampStr(raw.os, "Linux", 64),
     arch: clampStr(raw.arch, "unknown", 24),
+    ...(version ? { version } : {}),
     cpu: {
       usage: clampedUsage,
       cores: clampedCores,

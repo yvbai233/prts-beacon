@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { isValidNodeId, timingSafeEqual, validateProbePayload } from "../src/types.ts";
+import {
+  extractReleaseTagFromLocation,
+  isNewerVersion,
+  isValidRepoSlug,
+  parseSemver,
+} from "../src/version.ts";
 
 function makeValidPayload(overrides = {}) {
   return {
@@ -184,4 +190,45 @@ test("validateProbePayload rejects malformed pings entries", () => {
     loss: 0,
   }));
   assert.equal(validateProbePayload(makeValidPayload({ pings: tooMany })), null);
+});
+
+test("validateProbePayload normalizes optional version field", () => {
+  const withVer = validateProbePayload(makeValidPayload({ version: "  1.1.0  " }));
+  assert.ok(withVer);
+  assert.equal(withVer.version, "1.1.0");
+
+  const emptyVer = validateProbePayload(makeValidPayload({ version: "   " }));
+  assert.ok(emptyVer);
+  assert.equal(emptyVer.version, undefined);
+
+  const longVer = validateProbePayload(makeValidPayload({ version: "v" + "9".repeat(40) }));
+  assert.ok(longVer);
+  assert.equal(longVer.version?.length, 32);
+});
+
+test("version helpers validate semver, repo slugs, and GitHub release tags", () => {
+  assert.deepEqual(parseSemver("1.1.0"), [1, 1, 0]);
+  assert.deepEqual(parseSemver("v2.3.4"), [2, 3, 4]);
+  assert.equal(parseSemver("v1.0.0-rc1"), null);
+  assert.equal(parseSemver("1.0"), null);
+
+  assert.equal(isNewerVersion("1.0.0", "1.1.0"), true);
+  assert.equal(isNewerVersion("1.1.0", "1.1.0"), false);
+  assert.equal(isNewerVersion("1.2.0", "1.1.9"), false);
+  assert.equal(isNewerVersion("1.0.0", "1.2.0-beta"), false);
+
+  assert.equal(isValidRepoSlug("yvbai233/prts-beacon"), true);
+  assert.equal(isValidRepoSlug("yvbai233"), false);
+  assert.equal(isValidRepoSlug("../evil"), false);
+  assert.equal(isValidRepoSlug("a/b/c"), false);
+
+  assert.equal(
+    extractReleaseTagFromLocation("https://github.com/yvbai233/prts-beacon/releases/tag/v1.1.0"),
+    "v1.1.0"
+  );
+  assert.equal(
+    extractReleaseTagFromLocation("/yvbai233/prts-beacon/releases/tag/v1.2.3?foo=1"),
+    "v1.2.3"
+  );
+  assert.equal(extractReleaseTagFromLocation("https://github.com/yvbai233/prts-beacon"), null);
 });

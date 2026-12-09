@@ -1,6 +1,8 @@
 (() => {
   "use strict";
 
+  const APP_VERSION = "1.1.0";
+  const UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000;
   const OFFLINE_THRESHOLD_MS = 20000;
   const MAX_HISTORY = 60;
   const HEARTBEAT_MS = 25000;
@@ -27,13 +29,30 @@
     reconnectTimer: null,
     heartbeatTimer: null,
     needsAuth: false,
+    updateStatus: null,
+    updateChecking: false,
+    updateCheckTimer: null,
   };
 
   const els = {
     wsStatus: document.getElementById("ws-status"),
     wsStatusText: document.getElementById("ws-status-text"),
     sysClock: document.getElementById("sys-clock"),
+    updateBtn: document.getElementById("update-btn"),
     tokenBtn: document.getElementById("token-btn"),
+    reloadBanner: document.getElementById("reload-banner"),
+    reloadMsg: document.getElementById("reload-msg"),
+    updatePanel: document.getElementById("update-panel"),
+    updateRefreshBtn: document.getElementById("update-refresh-btn"),
+    updateCloseBtn: document.getElementById("update-close-btn"),
+    updatePanelStatus: document.getElementById("update-panel-status"),
+    updateReleaseLink: document.getElementById("update-release-link"),
+    updateProbeStatus: document.getElementById("update-probe-status"),
+    updateActionForm: document.getElementById("update-action-form"),
+    updateTokenInput: document.getElementById("update-token-input"),
+    triggerProbesBtn: document.getElementById("trigger-probes-btn"),
+    triggerPanelBtn: document.getElementById("trigger-panel-btn"),
+    updateFeedback: document.getElementById("update-feedback"),
     aggNodes: document.getElementById("agg-nodes"),
     aggCpu: document.getElementById("agg-cpu"),
     aggMem: document.getElementById("agg-mem"),
@@ -165,6 +184,244 @@
       .join("");
     const extra = pings.length > 6 ? `<span class="ping-more mono">+${pings.length - 6}</span>` : "";
     return `<div class="ping-list">${chips}${extra}</div>`;
+  }
+
+  function parseSemver(raw) {
+    if (typeof raw !== "string") return null;
+    const cleaned = raw.trim().replace(/^[vV]/, "");
+    const parts = cleaned.split(".");
+    if (parts.length !== 3) return null;
+    const nums = parts.map((p) => (/^\d+$/.test(p) ? Number(p) : NaN));
+    return nums.every((n) => Number.isSafeInteger(n)) ? nums : null;
+  }
+
+  function isNewerSemver(current, candidate) {
+    const a = parseSemver(current);
+    const b = parseSemver(candidate);
+    if (!a || !b) return false;
+    for (let i = 0; i < 3; i++) {
+      if (b[i] > a[i]) return true;
+      if (b[i] < a[i]) return false;
+    }
+    return false;
+  }
+
+  function isNodeOutdated(node, latestVer) {
+    if (!latestVer) return false;
+    if (!node.version) return true;
+    return isNewerSemver(node.version, latestVer);
+  }
+
+  function checkPanelHotReload(serverVersion) {
+    if (!serverVersion || serverVersion === APP_VERSION) return;
+    try {
+      if (sessionStorage.getItem("prts_reloaded_ver") === serverVersion) return;
+      sessionStorage.setItem("prts_reloaded_ver", serverVersion);
+    } catch {
+      // Ignore storage access errors
+    }
+    if (els.reloadBanner && els.reloadMsg) {
+      els.reloadMsg.textContent = `[SYS_UPDATE] 面板后端已更新至 v${serverVersion}，1.5 秒后自动重载界面...`;
+      els.reloadBanner.hidden = false;
+    }
+    setTimeout(() => {
+      window.location.reload();
+    }, 1500);
+  }
+
+  function setUpdateFeedback(msg, kind = "") {
+    if (!els.updateFeedback) return;
+    els.updateFeedback.textContent = msg;
+    els.updateFeedback.className = kind
+      ? `update-feedback mono ${kind}`
+      : "update-feedback mono";
+  }
+
+  function renderUpdateCenter() {
+    if (!els.updateBtn) return;
+
+    const status = state.updateStatus;
+    const latestVer = status && status.latest_version ? status.latest_version : null;
+    const allNodes = Array.from(state.nodes.values());
+    const onlineNodes = allNodes.filter(isOnline);
+
+    let outdatedCount = 0;
+    const versionCounts = new Map();
+    for (const n of onlineNodes) {
+      const label = n.version ? `v${n.version}` : "未上报(<v1.1.0)";
+      versionCounts.set(label, (versionCounts.get(label) || 0) + 1);
+      if (isNodeOutdated(n, latestVer)) {
+        outdatedCount++;
+      }
+    }
+
+    const panelHasUpdate = Boolean(status && status.update_available);
+    const hasAnyUpdate = panelHasUpdate || outdatedCount > 0;
+
+    els.updateBtn.classList.toggle("has-update", hasAnyUpdate);
+    if (hasAnyUpdate && latestVer) {
+      els.updateBtn.textContent = `v${APP_VERSION} -> v${latestVer}`;
+    } else {
+      els.updateBtn.textContent = `v${APP_VERSION}`;
+    }
+
+    if (els.updatePanelStatus) {
+      if (state.updateChecking && !status) {
+        els.updatePanelStatus.textContent = `当前 v${APP_VERSION} · 正在检测 GitHub Releases...`;
+      } else if (status && status.latest_version) {
+        els.updatePanelStatus.textContent = status.update_available
+          ? `当前 v${APP_VERSION} · 发现新版 v${status.latest_version}`
+          : `当前 v${APP_VERSION} · 已是最新 (v${status.latest_version})`;
+      } else if (status && status.error) {
+        els.updatePanelStatus.textContent = `当前 v${APP_VERSION} · 检测失败 (${status.error})`;
+      } else {
+        els.updatePanelStatus.textContent = `当前 v${APP_VERSION} · 等待检测`;
+      }
+    }
+
+    if (els.updateReleaseLink && status && status.release_url) {
+      els.updateReleaseLink.href = status.release_url;
+    }
+
+    if (els.updateProbeStatus) {
+      if (onlineNodes.length === 0) {
+        els.updateProbeStatus.textContent = "暂无在线探针 · 后台每 6 小时自动检测";
+      } else {
+        const dist = Array.from(versionCounts.entries())
+          .map(([ver, cnt]) => `${ver} ×${cnt}`)
+          .join(" / ");
+        const tail =
+          outdatedCount > 0
+            ? ` · ${outdatedCount} 台可更新至 v${latestVer}`
+            : latestVer
+            ? " · 均与最新版同步"
+            : "";
+        els.updateProbeStatus.textContent = `在线 ${onlineNodes.length} 台 (${dist})${tail}`;
+      }
+    }
+
+    if (els.triggerPanelBtn && status) {
+      els.triggerPanelBtn.title = status.can_trigger_panel_deploy
+        ? "触发 GitHub Actions deploy-panel.yml 部署面板"
+        : "需在 Worker Secret 配置 GITHUB_DEPLOY_TOKEN 后可从面板直接触发";
+    }
+  }
+
+  async function fetchUpdateStatus(forceRefresh = false) {
+    if (state.updateChecking) return;
+    state.updateChecking = true;
+    renderUpdateCenter();
+    try {
+      const headers = {};
+      if (state.viewToken) {
+        headers.Authorization = `Bearer ${state.viewToken}`;
+      }
+      const query = forceRefresh ? "?refresh=1" : "";
+      const res = await fetch(`/api/update/status${query}`, { headers });
+      if (res.ok) {
+        state.updateStatus = await res.json();
+      }
+    } catch {
+      // Non-fatal background update check
+    } finally {
+      state.updateChecking = false;
+      renderUpdateCenter();
+    }
+  }
+
+  function ensureUpdatePollStarted() {
+    if (!state.updateStatus && !state.updateChecking) {
+      fetchUpdateStatus(false);
+    }
+    if (!state.updateCheckTimer) {
+      state.updateCheckTimer = setInterval(() => {
+        if (!state.needsAuth) {
+          fetchUpdateStatus(false);
+        }
+      }, UPDATE_CHECK_INTERVAL_MS);
+    }
+  }
+
+  if (els.updateBtn && els.updatePanel) {
+    els.updateBtn.addEventListener("click", () => {
+      const nextHidden = !els.updatePanel.hidden;
+      els.updatePanel.hidden = nextHidden;
+      if (!nextHidden) {
+        ensureUpdatePollStarted();
+        renderUpdateCenter();
+      }
+    });
+  }
+
+  if (els.updateCloseBtn && els.updatePanel) {
+    els.updateCloseBtn.addEventListener("click", () => {
+      els.updatePanel.hidden = true;
+    });
+  }
+
+  if (els.updateRefreshBtn) {
+    els.updateRefreshBtn.addEventListener("click", () => {
+      setUpdateFeedback("正在检测最新发行版...", "");
+      fetchUpdateStatus(true).then(() => {
+        if (state.updateStatus?.latest_version) {
+          setUpdateFeedback(
+            `已刷新: 最新版本 v${state.updateStatus.latest_version}`,
+            "is-ok"
+          );
+        } else if (state.updateStatus?.error) {
+          setUpdateFeedback(`检测失败: ${state.updateStatus.error}`, "is-error");
+        }
+      });
+    });
+  }
+
+  async function runUpdateTrigger(endpoint, token) {
+    setUpdateFeedback("请求处理中...", "");
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setUpdateFeedback(data.error || `请求失败 (HTTP ${res.status})`, "is-error");
+        return;
+      }
+      if (endpoint === "/api/update/probes") {
+        setUpdateFeedback(
+          `已下发更新指令 (epoch=${data.update_epoch})，在线探针将在 5 秒内自动检查并无缝升级。`,
+          "is-ok"
+        );
+      } else {
+        setUpdateFeedback(
+          `已触发 ${data.workflow} 自动部署 (${data.ref})，完成后页面将自动重载。`,
+          "is-ok"
+        );
+      }
+    } catch {
+      setUpdateFeedback("网络异常，请求未发送成功。", "is-error");
+    }
+  }
+
+  if (els.updateActionForm && els.updateTokenInput) {
+    els.updateActionForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const token = els.updateTokenInput.value.trim();
+      if (!token) return;
+      await runUpdateTrigger("/api/update/probes", token);
+    });
+  }
+
+  if (els.triggerPanelBtn && els.updateTokenInput) {
+    els.triggerPanelBtn.addEventListener("click", async () => {
+      const token = els.updateTokenInput.value.trim();
+      if (!token) {
+        els.updateTokenInput.focus();
+        setUpdateFeedback("请先输入 INGEST_TOKEN。", "is-error");
+        return;
+      }
+      await runUpdateTrigger("/api/update/panel", token);
+    });
   }
 
   function updateClock() {
@@ -370,7 +627,9 @@
     const diskPct = node.disk.total > 0 ? (node.disk.used / node.disk.total) * 100 : 0;
     const series = state.history.get(node.id) || [];
     const statusText = online
-      ? `${escapeHtml(node.os)} · ${escapeHtml(node.arch)}`
+      ? `${escapeHtml(node.os)} · ${escapeHtml(node.arch)}${
+          node.version ? ` · v${escapeHtml(node.version)}` : ""
+        }`
       : `离线 · 最后上报 ${escapeHtml(formatAgo(node.last_seen))}`;
 
     return [
@@ -762,6 +1021,7 @@
       ["根分区磁盘", `${formatBytes(node.disk.used)} / ${formatBytes(node.disk.total)} (${diskPct}%)`],
       ["TCP 活跃连接", String(node.tcp ? node.tcp.inuse : 0)],
       ["持续运行时长", `${formatDuration(node.uptime)} · ${formatAgo(node.last_seen)}上报`],
+      ["探针版本", node.version ? `v${node.version}` : "未上报 (< v1.1.0)"],
       ["节点唯一标识 (ID)", node.id],
     ];
 
@@ -832,10 +1092,12 @@
     renderGroupTabs();
     renderTable();
     renderInspector();
+    renderUpdateCenter();
   }
 
   // Data hydration & WebSocket lifecycle
-  function applySnapshot(nodes, historyObj) {
+  function applySnapshot(nodes, historyObj, panelVersion) {
+    checkPanelHotReload(panelVersion);
     state.nodes.clear();
     state.history.clear();
     for (const node of nodes || []) {
@@ -848,6 +1110,7 @@
       state.selectedId = null;
     }
     render();
+    ensureUpdatePollStarted();
   }
 
   function applyUpdate(node, point) {
@@ -881,7 +1144,7 @@
       if (!res.ok) return false;
       const data = await res.json();
       showAuthPrompt(false);
-      applySnapshot(data.nodes, data.history);
+      applySnapshot(data.nodes, data.history, data.panel_version);
       return true;
     } catch {
       return false;
@@ -958,7 +1221,7 @@
       try {
         const msg = JSON.parse(event.data);
         if (msg.type === "snapshot") {
-          applySnapshot(msg.nodes, msg.history);
+          applySnapshot(msg.nodes, msg.history, msg.panel_version);
         } else if (msg.type === "update") {
           applyUpdate(msg.node, msg.point);
         } else if (msg.type === "remove") {

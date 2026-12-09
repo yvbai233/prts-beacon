@@ -1,6 +1,7 @@
 mod json;
 mod metrics;
 mod ping;
+mod updater;
 
 use std::env;
 use std::fs::File;
@@ -8,6 +9,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::process;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -69,6 +71,14 @@ fn env_non_empty(key: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+fn parse_bool_env(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 struct CliArgs {
     url: Option<String>,
@@ -80,6 +90,10 @@ struct CliArgs {
     interval: Option<u64>,
     pings: Vec<String>,
     ping_timeout_ms: Option<u64>,
+    auto_update: Option<bool>,
+    update_interval: Option<u64>,
+    update_repo: Option<String>,
+    self_update: bool,
     once: bool,
     print: bool,
 }
@@ -92,19 +106,24 @@ USAGE:
   pulse-probe [OPTIONS]
 
 OPTIONS:
-  -u, --url <URL>          Panel base URL (env: PANEL_URL)
-  -t, --token <TOKEN>      Ingest bearer token (env: INGEST_TOKEN)
-      --token-file <PATH>  Read ingest token from file (env: INGEST_TOKEN_FILE)
-      --id <ID>            Unique node ID (env: NODE_ID, default: hostname)
-  -n, --name <NAME>        Display name (env: NODE_NAME, default: node ID)
-  -g, --group <GROUP>      Group tag (env: NODE_GROUP, default: default)
-  -i, --interval <SECS>    Report interval 1..=60s (env: REPORT_INTERVAL_SECS, default: 5)
-  -p, --ping <TARGETS>     ICMP ping targets LABEL=HOST,... or 'none' (env: PING_TARGETS)
-      --ping-timeout <MS>  Ping timeout 200..=5000ms, rounded up to seconds (env: PING_TIMEOUT_MS, default: 2000)
-      --once               Send one sample and exit (for debugging)
-      --print              Collect and print one JSON payload to stdout without sending
-  -V, --version            Print version and exit
-  -h, --help               Print help and exit",
+  -u, --url <URL>               Panel base URL (env: PANEL_URL)
+  -t, --token <TOKEN>           Ingest bearer token (env: INGEST_TOKEN)
+      --token-file <PATH>       Read ingest token from file (env: INGEST_TOKEN_FILE)
+      --id <ID>                 Unique node ID (env: NODE_ID, default: hostname)
+  -n, --name <NAME>             Display name (env: NODE_NAME, default: node ID)
+  -g, --group <GROUP>           Group tag (env: NODE_GROUP, default: default)
+  -i, --interval <SECS>         Report interval 1..=60s (env: REPORT_INTERVAL_SECS, default: 5)
+  -p, --ping <TARGETS>          ICMP ping targets LABEL=HOST,... or 'none' (env: PING_TARGETS)
+      --ping-timeout <MS>       Ping timeout 200..=5000ms (env: PING_TIMEOUT_MS, default: 2000)
+      --auto-update             Enable background self-update (env: AUTO_UPDATE, default: true)
+      --no-auto-update          Disable background self-update
+      --update-interval <SECS>  Auto-update check interval 300..=604800s (env: AUTO_UPDATE_INTERVAL_SECS, default: 21600)
+      --update-repo <REPO>      GitHub OWNER/REPO for releases (env: UPDATE_REPO, default: yvbai233/prts-beacon)
+      --self-update             Check and apply update once immediately, then exit
+      --once                    Send one sample and exit (for debugging)
+      --print                   Collect and print one JSON payload to stdout without sending
+  -V, --version                 Print version and exit
+  -h, --help                    Print help and exit",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -187,6 +206,40 @@ fn parse_cli() -> CliArgs {
                     }
                 }
             }
+            "--auto-update" => {
+                if inline_val.is_some() {
+                    eprintln!("pulse-probe: {flag} does not take a value");
+                    process::exit(2);
+                }
+                cli.auto_update = Some(true);
+            }
+            "--no-auto-update" => {
+                if inline_val.is_some() {
+                    eprintln!("pulse-probe: {flag} does not take a value");
+                    process::exit(2);
+                }
+                cli.auto_update = Some(false);
+            }
+            "--update-interval" => {
+                let raw = inline_val.unwrap_or_else(|| next_val(&mut args, flag));
+                match raw.parse::<u64>() {
+                    Ok(secs) => cli.update_interval = Some(secs),
+                    Err(_) => {
+                        eprintln!("pulse-probe: invalid update interval '{raw}'");
+                        process::exit(2);
+                    }
+                }
+            }
+            "--update-repo" => {
+                cli.update_repo = Some(inline_val.unwrap_or_else(|| next_val(&mut args, flag)));
+            }
+            "--self-update" => {
+                if inline_val.is_some() {
+                    eprintln!("pulse-probe: {flag} does not take a value");
+                    process::exit(2);
+                }
+                cli.self_update = true;
+            }
             "--once" => {
                 if inline_val.is_some() {
                     eprintln!("pulse-probe: {flag} does not take a value");
@@ -239,16 +292,125 @@ fn load_ingest_token(
     Ok(token)
 }
 
+fn read_response_text(resp: ureq::Response, max_bytes: usize) -> String {
+    let mut buf = Vec::with_capacity(max_bytes.min(1024));
+    let _ = resp
+        .into_reader()
+        .take(max_bytes as u64)
+        .read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
 fn read_body_snippet(resp: ureq::Response) -> String {
-    let mut buf = Vec::with_capacity(256);
-    let _ = resp.into_reader().take(256).read_to_end(&mut buf);
-    let text = String::from_utf8_lossy(&buf);
+    let text = read_response_text(resp, 256);
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn spawn_updater_thread(
+    repo: String,
+    node_id: &str,
+    interval_secs: u64,
+    force_check: Arc<AtomicBool>,
+    restart_exe: Arc<Mutex<Option<PathBuf>>>,
+) {
+    let jitter = node_id
+        .bytes()
+        .fold(0u64, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u64))
+        % 60;
+    let initial_delay = Duration::from_secs(60 + jitter);
+    let cadence = Duration::from_secs(interval_secs);
+
+    if let Err(err) = thread::Builder::new()
+        .name("updater".to_string())
+        .stack_size(512 * 1024)
+        .spawn(move || {
+            let step = Duration::from_millis(500);
+            let mut first = true;
+
+            while RUNNING.load(Ordering::Acquire) {
+                let wait_dur = if first { initial_delay } else { cadence };
+                first = false;
+
+                let wait_start = Instant::now();
+                let mut forced = false;
+                while RUNNING.load(Ordering::Acquire) {
+                    if force_check.swap(false, Ordering::AcqRel) {
+                        forced = true;
+                        break;
+                    }
+                    let elapsed = wait_start.elapsed();
+                    if elapsed >= wait_dur {
+                        break;
+                    }
+                    thread::sleep((wait_dur - elapsed).min(step));
+                }
+
+                if !RUNNING.load(Ordering::Acquire) {
+                    break;
+                }
+                if !forced && force_check.swap(false, Ordering::AcqRel) {
+                    // Consume any edge flag set right as timer elapsed.
+                }
+
+                match updater::check_and_install(&repo, env!("CARGO_PKG_VERSION")) {
+                    Ok(updater::UpdateOutcome::UpToDate(_)) => {}
+                    Ok(updater::UpdateOutcome::Updated { version, exe_path }) => {
+                        eprintln!(
+                            "pulse-probe: downloaded & verified v{version}, scheduling seamless restart"
+                        );
+                        if let Ok(mut guard) = restart_exe.lock() {
+                            *guard = Some(exe_path);
+                        }
+                        break;
+                    }
+                    Err(err) => {
+                        eprintln!("pulse-probe: auto-update check error: {err}");
+                    }
+                }
+            }
+        })
+    {
+        eprintln!("pulse-probe: warning: failed to spawn updater worker ({err})");
+    }
 }
 
 fn main() {
     install_signal_handlers();
     let cli = parse_cli();
+
+    let update_repo = match cli.update_repo.or_else(|| env_non_empty("UPDATE_REPO")) {
+        Some(r) => {
+            if !updater::is_valid_repo(&r) {
+                eprintln!("pulse-probe: invalid UPDATE_REPO '{r}' (expected OWNER/REPO)");
+                process::exit(2);
+            }
+            r
+        }
+        None => updater::DEFAULT_UPDATE_REPO.to_string(),
+    };
+
+    if cli.self_update {
+        match updater::check_and_install(&update_repo, env!("CARGO_PKG_VERSION")) {
+            Ok(updater::UpdateOutcome::UpToDate(ver)) => {
+                println!(
+                    "pulse-probe {} is already up to date (latest: v{ver}).",
+                    env!("CARGO_PKG_VERSION")
+                );
+                return;
+            }
+            Ok(updater::UpdateOutcome::Updated { version, exe_path }) => {
+                println!(
+                    "pulse-probe updated to v{version} at {}.",
+                    exe_path.display()
+                );
+                return;
+            }
+            Err(err) => {
+                eprintln!("pulse-probe: self-update failed: {err}");
+                process::exit(1);
+            }
+        }
+    }
 
     let proc_dir = PathBuf::from(env_non_empty("HOST_PROC").unwrap_or_else(|| "/proc".to_string()));
     let rootfs_dir =
@@ -339,6 +501,18 @@ fn main() {
         .unwrap_or(5)
         .clamp(1, 60);
 
+    let auto_update = cli
+        .auto_update
+        .or_else(|| env_non_empty("AUTO_UPDATE").and_then(|s| parse_bool_env(&s)))
+        .unwrap_or(true);
+    let update_interval_secs = cli
+        .update_interval
+        .or_else(|| {
+            env_non_empty("AUTO_UPDATE_INTERVAL_SECS").and_then(|s| s.parse::<u64>().ok())
+        })
+        .unwrap_or(updater::DEFAULT_UPDATE_INTERVAL_SECS)
+        .clamp(300, 604_800);
+
     let ingest_url = format!("{panel_url}/api/ingest");
     let auth_header = format!("Bearer {ingest_token}");
 
@@ -352,8 +526,23 @@ fn main() {
         .timeout_write(Duration::from_secs(10))
         .build();
 
+    let force_update_check = Arc::new(AtomicBool::new(false));
+    let restart_exe: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
+    let updater_enabled = auto_update && !cli.once;
+
+    if updater_enabled {
+        spawn_updater_thread(
+            update_repo.clone(),
+            &node_id,
+            update_interval_secs,
+            Arc::clone(&force_update_check),
+            Arc::clone(&restart_exe),
+        );
+    }
+
     eprintln!(
-        "pulse-probe started: id={node_id} name={node_name} group={node_group} interval={interval_secs}s ping={ping_summary} target={ingest_url}"
+        "pulse-probe started: version={} id={node_id} name={node_name} group={node_group} interval={interval_secs}s auto_update={updater_enabled} ping={ping_summary} target={ingest_url}",
+        env!("CARGO_PKG_VERSION")
     );
 
     collector.warmup();
@@ -372,9 +561,19 @@ fn main() {
 
     let mut payload_buf = String::with_capacity(1024);
     let mut backoff_secs = 0u64;
+    let mut seen_update_epoch: Option<u64> = None;
     let base_interval = Duration::from_secs(interval_secs);
 
     while RUNNING.load(Ordering::Acquire) {
+        if let Some(exe_path) = restart_exe.lock().ok().and_then(|mut g| g.take()) {
+            eprintln!("pulse-probe: execv restarting into updated binary...");
+            RUNNING.store(false, Ordering::SeqCst);
+            if let Err(err) = updater::exec_self(&exe_path) {
+                eprintln!("pulse-probe: {err}");
+            }
+            break;
+        }
+
         let tick_start = Instant::now();
         {
             let ping_vec = match &ping_monitor {
@@ -399,8 +598,19 @@ fn main() {
                     eprintln!("pulse-probe: ok (HTTP {code}) {body}");
                     return;
                 }
-                // Drain body so ureq returns the TLS socket to the Keep-Alive pool.
-                let _ = std::io::copy(&mut resp.into_reader().take(4096), &mut std::io::sink());
+                let resp_text = read_response_text(resp, 4096);
+                let ep = updater::parse_update_epoch(&resp_text).unwrap_or(0);
+                match seen_update_epoch {
+                    None => seen_update_epoch = Some(ep),
+                    Some(prev) if ep > prev => {
+                        seen_update_epoch = Some(ep);
+                        if updater_enabled {
+                            eprintln!("pulse-probe: update check requested by panel (epoch={ep})");
+                            force_update_check.store(true, Ordering::Release);
+                        }
+                    }
+                    _ => {}
+                }
                 if backoff_secs > 0 {
                     eprintln!("pulse-probe: reconnected to {ingest_url}");
                     backoff_secs = 0;

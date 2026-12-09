@@ -23,6 +23,7 @@
   - [方式 C：使用环境变量与 Alpine 轻量脚本部署](#方式-c使用环境变量与-alpine-轻量脚本部署)
   - [方式 D：自行构建（GitHub Actions 或本地编译）](#方式-d自行构建github-actions-或本地编译)
 - [延迟监控（标准 ICMP Ping）与容器权限说明](#延迟监控标准-icmp-ping与容器权限说明)
+- [自动更新（探针端 & 面板端）](#自动更新探针端--面板端)
 - [完整配置参数速查表](#完整配置参数速查表)
 - [API 接口与日常运维](#api-接口与日常运维)
 - [本地开发、更新日志与开源协议](#本地开发更新日志与开源协议)
@@ -48,7 +49,9 @@
 
 ```text
 prts-beacon/
-├── .github/workflows/build-probe.yml  # CI 验证与 x86_64/arm64 静态二进制自动发布
+├── .github/workflows/
+│   ├── build-probe.yml                # Rust/Node CI 校验与 x86_64/arm64 静态二进制自动发布
+│   └── deploy-panel.yml               # v* 发布或手动触发时自动部署面板至 Cloudflare Workers
 ├── panel/                             # Cloudflare Workers 后端 + PRTS 前端静态资源
 │   ├── public/                        # index.html / styles.css / app.js / _headers
 │   ├── src/                           # Worker 入口、Durable Object (MonitorHub)、Payload 校验
@@ -307,6 +310,38 @@ install -m 755 "target/${ARCH}-unknown-linux-musl/release/pulse-probe" /usr/loca
 
 ---
 
+## 自动更新（探针端 & 面板端）
+
+### 1. 探针端后台自动更新与热重启（默认开启）
+
+`pulse-probe v1.1.0+` 内置纯 Rust TLS 自更新模块（不依赖外部 CLI 工具）：
+
+- **定期检查 + 防惊群随机抖动**：后台线程默认在启动 `60–120` 秒后以及每 `6` 小时（`--update-interval` 可调，`300`–`604800` 秒）检查一次 `https://github.com/<repo>/releases/latest` 的 `302` 跳转标签。
+- **安全校验与零停机热替换**：
+  1. 发现更高的正式 SemVer 版本（自动忽略预发布后缀）后，拉取同版本 `SHA256SUMS.txt` 并严格核对下载字节流的 **SHA-256** 与 Linux ELF 魔数；
+  2. 对临时文件执行 `--version` 冒烟测试确保可正常启动；
+  3. 原子重命名替换自身二进制文件，并调用 `execv` 原地替换进程映像，在 **systemd**、**OpenRC** 与容器 **PID 1** 下均**保持同一 PID 无缝升级**。
+- **单次手动更新 / 关闭自动更新**：
+  - 立即手动自更新一次：`/usr/local/bin/pulse-probe --self-update`
+  - 关闭自动更新：运行或安装时传入 `--no-auto-update`（或设置环境变量 `AUTO_UPDATE=false`）
+- **面板一键推送全集群立即更新**：点击面板右上角版本按钮打开 **系统与探针自动更新中心**，输入 `INGEST_TOKEN` 点击 **推送探针立即更新**；探针在下一帧 `/api/ingest` 响应（通常 ≤ 5 秒）中收到更新信号后即刻执行检查与热重启。
+
+### 2. 面板端自动部署与浏览器自动重载
+
+- **浏览器无感自动重载**：仪表盘在建连（WebSocket `snapshot` 或 `/api/nodes`）时会校验后端 `panel_version`，一旦 Cloudflare Workers 发布了新版后端，已打开终端的浏览器标签页将在 1.5 秒后自动提示并刷新到新版界面。
+- **GitHub Actions 自动部署 Cloudflare Workers（推荐）**：
+  1. 在 GitHub 仓库进入 **Settings → Secrets and variables → Actions**，添加以下两个 Secrets：
+     - `CLOUDFLARE_API_TOKEN`：拥有 `Workers Scripts: Edit`、`Account Settings: Read`、`Workers Routes: Edit`（如有自定义域路由）权限的 Cloudflare API Token。
+     - `CLOUDFLARE_ACCOUNT_ID`：你的 Cloudflare 账号 ID（Dashboard 右侧栏可复制）。
+  2. 此后每次推送新版本标签（例如 `v1.2.0`）或在 Actions 页面手动运行 [`.github/workflows/deploy-panel.yml`](.github/workflows/deploy-panel.yml) 时，会自动通过 `tsc --noEmit`、`npm test` 并执行 `npx wrangler deploy --keep-vars` 将更新发布到线上（未配置上述 Secrets 时该步骤会自动跳过，不影响其它 CI 检查）。
+- **（可选）从面板 UI 直接一键触发云端部署**：若希望直接在面板里点击 **触发面板自动部署**，请在 Worker Secrets 额外配置拥有 Actions 写权限的 GitHub Token：
+  ```sh
+  npx wrangler secret put GITHUB_DEPLOY_TOKEN
+  ```
+  > 若从自行 Fork 的仓库部署，请同步设置 `UPDATE_REPO`（以及可选的 `GITHUB_DEPLOY_REPO`）环境变量为你的 `<owner>/<repo>`。
+
+---
+
 ## 完整配置参数速查表
 
 命令行参数优先级高于环境变量：
@@ -322,6 +357,10 @@ install -m 755 "target/${ARCH}-unknown-linux-musl/release/pulse-probe" /usr/loca
 | `-i, --interval <SECS>` | `REPORT_INTERVAL_SECS` | 否 | `5` | 上报间隔秒数（`1`–`60`） |
 | `-p, --ping <TARGETS>` | `PING_TARGETS` | 否 | `中国=101.6.15.130,香港=45.125.0.6,日本=150.65.7.130,美国=64.50.233.100,欧洲=145.220.21.40` | 逗号分隔的 ICMP `ping` 目标（`标签=主机` 或 `主机`，最多 `6` 个；传 `none`/`off` 关闭） |
 | `--ping-timeout <MS>` | `PING_TIMEOUT_MS` | 否 | `2000` | 单次 Ping 超时毫秒数（`200`–`5000`，传给 `-W` 时向上取整秒） |
+| `--auto-update` / `--no-auto-update` | `AUTO_UPDATE` | 否 | `true` | 开启或关闭后台自动检测与无缝自更新 |
+| `--update-interval <SECS>` | `AUTO_UPDATE_INTERVAL_SECS` | 否 | `21600` | 后台自动检测更新周期秒数（`300`–`604800`，默认 6 小时） |
+| `--update-repo <OWNER/REPO>` | `UPDATE_REPO` | 否 | `yvbai233/prts-beacon` | 自更新检查所用的 GitHub 仓库 |
+| `--self-update` | — | 否 | `false` | 立即检查并更新当前二进制一次后退出 |
 | `--once` | — | 否 | `false` | 上报一次后立即退出（用于测试连通性与鉴权） |
 | `--print` | — | 否 | `false` | 仅在终端打印一帧 JSON 并退出，不发起 HTTP 上报 |
 | `-V, --version` | — | 否 | — | 显示探针版本号并退出 |
@@ -339,10 +378,13 @@ install -m 755 "target/${ARCH}-unknown-linux-musl/release/pulse-probe" /usr/loca
 
 | 方法与路径 | 鉴权方式 | 说明 |
 | --- | --- | --- |
-| `GET /api/health` | 无 | 健康检查，返回 `{ ok: true, ts }` |
-| `GET /api/nodes` | 若设 `VIEW_TOKEN` 则需 `Authorization: Bearer` | 获取全部节点最新状态与 60 点历史数据（WebSocket 断线自动降级拉取） |
+| `GET /api/health` | 无 | 健康检查，返回 `{ ok: true, version, ts }` |
+| `GET /api/nodes` | 若设 `VIEW_TOKEN` 则需 `Authorization: Bearer` | 获取全部节点最新状态、60 点历史数据、`panel_version` 与更新轮次 |
 | `GET /api/ws` | 若设 `VIEW_TOKEN` 则需 Bearer 或子协议传递；禁止跨站 Origin | 实时推送初始快照及 5s 增量状态 |
-| `POST /api/ingest` | 必须 `Authorization: Bearer <INGEST_TOKEN>` | 接收探针遥测 JSON（单次上限 `16 KiB`） |
+| `GET /api/update/status` | 若设 `VIEW_TOKEN` 则需 `Authorization: Bearer` | 查询 GitHub 最新正式版与面板对比（30 分钟缓存，`?refresh=1` 强制刷新） |
+| `POST /api/update/probes` | 必须 `Authorization: Bearer <INGEST_TOKEN>` | 递增 DO `probe_update_epoch`，通知在线探针在下次上报后立即自更新 |
+| `POST /api/update/panel` | 必须 `Authorization: Bearer <INGEST_TOKEN>` | 当已设 `GITHUB_DEPLOY_TOKEN` 时触发 GitHub Actions `deploy-panel.yml` 自动部署 |
+| `POST /api/ingest` | 必须 `Authorization: Bearer <INGEST_TOKEN>` | 接收探针遥测 JSON（单次上限 `16 KiB`），并在开启更新推送时返回 `update_epoch` |
 | `DELETE /api/nodes/:id` | 必须 `Authorization: Bearer <INGEST_TOKEN>` | 永久删除指定节点及其历史记录 |
 
 ### 常见运维问题
@@ -350,7 +392,7 @@ install -m 755 "target/${ARCH}-unknown-linux-musl/release/pulse-probe" /usr/loca
 - **节点显示「离线」**：浏览器端判定最后上报时间超过 **20 秒** 显示离线。点击离线节点进入「节点详细档案」，点击右上角 **移除节点** 并输入 `INGEST_TOKEN` 即可从 SQLite 中清理。
 - **探针日志出现 `HTTP 401`**：检查探针 `--token` / `--token-file` 是否与 Cloudflare Worker Secrets 中配置的 `INGEST_TOKEN` 一致（注意尾部不要有多余换行或引号）。
 - **启用了 `VIEW_TOKEN` 后页面不显示数据**：页面上方会自动弹出 `[AUTH_REQUIRED]` 认证栏，输入 `VIEW_TOKEN` 解锁即可，令牌仅保存在当前浏览器 `localStorage`。
-- **更新探针版本**：直接重新执行一次方式 A 的 `probe/install.sh` 一键部署命令即可自动拉取最新正式版、停止旧进程并就地重启；若为手动部署，重新下载 `releases/latest/download/pulse-probe-linux-amd64`（或 `arm64`）覆盖 `/usr/local/bin/pulse-probe` 并重启即可。
+- **更新探针版本**：`v1.1.0+` 已内置自动更新，通常无需人工干预；若需将 `v1.0.0` 旧版节点升级为自动更新版本，仅需重新执行一次方式 A 的 `probe/install.sh` 一键命令即可就地升级并接管后续自动更新。
 
 ---
 

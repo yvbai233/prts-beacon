@@ -1,5 +1,11 @@
 import { MonitorHub } from "./hub";
 import { type Env, isValidNodeId, timingSafeEqual } from "./types";
+import {
+  DEFAULT_UPDATE_REPO,
+  PANEL_VERSION,
+  fetchLatestReleaseInfo,
+  isValidRepoSlug,
+} from "./version";
 
 export { MonitorHub };
 
@@ -94,25 +100,158 @@ function unauthorized(message = "Unauthorized"): Response {
   );
 }
 
+function requireIngestAuth(request: Request, env: Env): Response | null {
+  const expected = env.INGEST_TOKEN?.trim();
+  if (!expected) {
+    return withApiSecurityHeaders(
+      Response.json(
+        { error: "Server INGEST_TOKEN is not configured" },
+        { status: 500 }
+      )
+    );
+  }
+  const token = extractBearerHeader(request);
+  if (!token || !timingSafeEqual(token, expected)) {
+    return unauthorized("Invalid ingest token");
+  }
+  return null;
+}
+
+function requireViewAuth(request: Request, env: Env): Response | null {
+  const viewToken = env.VIEW_TOKEN?.trim();
+  if (viewToken) {
+    const token = extractBearerHeader(request);
+    if (!token || !timingSafeEqual(token, viewToken)) {
+      return unauthorized("View token required");
+    }
+  }
+  return null;
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
 
     if (request.method === "GET" && path === "/api/health") {
-      return withApiSecurityHeaders(Response.json({ ok: true, ts: Date.now() }));
+      return withApiSecurityHeaders(
+        Response.json({ ok: true, version: PANEL_VERSION, ts: Date.now() })
+      );
     }
 
-    if (request.method === "POST" && path === "/api/ingest") {
-      const expected = env.INGEST_TOKEN?.trim();
-      if (!expected) {
+    if (request.method === "GET" && path === "/api/update/status") {
+      const authErr = requireViewAuth(request, env);
+      if (authErr) return authErr;
+
+      const refresh = url.searchParams.get("refresh") === "1";
+      const info = await fetchLatestReleaseInfo(env.UPDATE_REPO, refresh);
+      return withApiSecurityHeaders(
+        Response.json({
+          ...info,
+          can_trigger_panel_deploy: Boolean(env.GITHUB_DEPLOY_TOKEN?.trim()),
+        })
+      );
+    }
+
+    if (request.method === "POST" && path === "/api/update/probes") {
+      const authErr = requireIngestAuth(request, env);
+      if (authErr) return authErr;
+
+      const hub = getHubStub(env);
+      const res = await hub.fetch("https://hub.internal/trigger-probe-update", {
+        method: "POST",
+      });
+      return withApiSecurityHeaders(res);
+    }
+
+    if (request.method === "POST" && path === "/api/update/panel") {
+      const authErr = requireIngestAuth(request, env);
+      if (authErr) return authErr;
+
+      const ghToken = env.GITHUB_DEPLOY_TOKEN?.trim();
+      if (!ghToken) {
         return withApiSecurityHeaders(
           Response.json(
-            { error: "Server INGEST_TOKEN is not configured" },
-            { status: 500 }
+            {
+              error:
+                "GITHUB_DEPLOY_TOKEN is not configured; enable GitHub Actions auto-deploy or run npm run deploy",
+            },
+            { status: 501 }
           )
         );
       }
+
+      const deployRepo =
+        env.GITHUB_DEPLOY_REPO?.trim() ||
+        env.UPDATE_REPO?.trim() ||
+        DEFAULT_UPDATE_REPO;
+      const workflow = env.GITHUB_DEPLOY_WORKFLOW?.trim() || "deploy-panel.yml";
+      const ref = env.GITHUB_DEPLOY_REF?.trim() || "main";
+
+      if (
+        !isValidRepoSlug(deployRepo) ||
+        !/^[A-Za-z0-9._-]{1,64}$/.test(workflow) ||
+        !/^[A-Za-z0-9._/-]{1,64}$/.test(ref) ||
+        ref.includes("..")
+      ) {
+        return withApiSecurityHeaders(
+          Response.json(
+            { error: "Invalid GITHUB_DEPLOY repository/workflow/ref configuration" },
+            { status: 400 }
+          )
+        );
+      }
+
+      const dispatchUrl = `https://api.github.com/repos/${deployRepo}/actions/workflows/${workflow}/dispatches`;
+      let ghRes: Response;
+      try {
+        ghRes = await fetch(dispatchUrl, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${ghToken}`,
+            Accept: "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Content-Type": "application/json",
+            "User-Agent": `prts-beacon-panel/${PANEL_VERSION}`,
+          },
+          body: JSON.stringify({ ref }),
+          signal: AbortSignal.timeout(8000),
+        });
+      } catch {
+        return withApiSecurityHeaders(
+          Response.json(
+            { error: "Failed to contact GitHub Actions workflow_dispatch API" },
+            { status: 502 }
+          )
+        );
+      }
+
+      if (!ghRes.ok) {
+        return withApiSecurityHeaders(
+          Response.json(
+            { error: `GitHub workflow_dispatch failed (HTTP ${ghRes.status})` },
+            { status: 502 }
+          )
+        );
+      }
+
+      return withApiSecurityHeaders(
+        Response.json(
+          {
+            ok: true,
+            repo: deployRepo,
+            workflow,
+            ref,
+            actions_url: `https://github.com/${deployRepo}/actions/workflows/${workflow}`,
+          },
+          { status: 202 }
+        )
+      );
+    }
+
+    if (request.method === "POST" && path === "/api/ingest") {
+      const authErr = requireIngestAuth(request, env);
+      if (authErr) return authErr;
 
       const contentLength = Number(request.headers.get("Content-Length") || 0);
       if (Number.isFinite(contentLength) && contentLength > MAX_INGEST_BYTES) {
@@ -121,30 +260,14 @@ export default {
         );
       }
 
-      const token = extractBearerHeader(request);
-      if (!token || !timingSafeEqual(token, expected)) {
-        return unauthorized("Invalid ingest token");
-      }
-
       const hub = getHubStub(env);
       const res = await hub.fetch(new Request("https://hub.internal/ingest", request));
       return withApiSecurityHeaders(res);
     }
 
     if (request.method === "DELETE" && path.startsWith("/api/nodes/")) {
-      const expected = env.INGEST_TOKEN?.trim();
-      if (!expected) {
-        return withApiSecurityHeaders(
-          Response.json(
-            { error: "Server INGEST_TOKEN is not configured" },
-            { status: 500 }
-          )
-        );
-      }
-      const token = extractBearerHeader(request);
-      if (!token || !timingSafeEqual(token, expected)) {
-        return unauthorized("Invalid ingest token");
-      }
+      const authErr = requireIngestAuth(request, env);
+      if (authErr) return authErr;
 
       const rawSegment = path.slice("/api/nodes/".length);
       let decodedId: string;
@@ -171,13 +294,8 @@ export default {
     }
 
     if (request.method === "GET" && path === "/api/nodes") {
-      const viewToken = env.VIEW_TOKEN?.trim();
-      if (viewToken) {
-        const token = extractBearerHeader(request);
-        if (!token || !timingSafeEqual(token, viewToken)) {
-          return unauthorized("View token required");
-        }
-      }
+      const authErr = requireViewAuth(request, env);
+      if (authErr) return authErr;
 
       const hub = getHubStub(env);
       const res = await hub.fetch("https://hub.internal/nodes");

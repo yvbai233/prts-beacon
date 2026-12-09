@@ -118,6 +118,7 @@ impl Collector {
             uptime,
             os: &self.os_name,
             arch: self.arch,
+            version: env!("CARGO_PKG_VERSION"),
             cpu: CpuMetrics { usage, cores, load },
             mem,
             disk,

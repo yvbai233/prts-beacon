@@ -12,6 +12,9 @@ CLI_PING_TIMEOUT=""
 CLI_REPO=""
 CLI_BIN=""
 CLI_LOCAL=""
+CLI_AUTO_UPDATE=""
+CLI_UPDATE_INTERVAL=""
+CLI_UPDATE_REPO=""
 UNINSTALL=0
 
 print_usage() {
@@ -30,11 +33,14 @@ OPTIONS:
   -i, --interval <SECS>    Report interval 1..=60s (env: REPORT_INTERVAL_SECS, default: 5)
   -p, --ping <TARGETS>     ICMP ping targets LABEL=HOST,... or 'none' (env: PING_TARGETS)
       --ping-timeout <MS>  Ping timeout 200..=5000ms (env: PING_TIMEOUT_MS, default: 2000)
-      --repo <OWNER/REPO>  GitHub release repo (default: yvbai233/prts-beacon)
-      --bin <PATH>         Install binary path (default: /usr/local/bin/pulse-probe)
-      --local <PATH>       Use an existing local binary instead of downloading
-      --uninstall          Stop service and remove pulse-probe
-  -h, --help               Show this help
+      --repo <OWNER/REPO>        GitHub release repo (default: yvbai233/prts-beacon)
+      --bin <PATH>               Install binary path (default: /usr/local/bin/pulse-probe)
+      --local <PATH>             Use an existing local binary instead of downloading
+      --no-auto-update           Disable background probe auto-update (env: AUTO_UPDATE=false)
+      --update-interval <SECS>   Auto-update check interval in seconds (env: AUTO_UPDATE_INTERVAL_SECS)
+      --update-repo <OWNER/REPO> Override GitHub repo for self-update checks (env: UPDATE_REPO)
+      --uninstall                Stop service and remove pulse-probe
+  -h, --help                     Show this help
 EOF
 }
 
@@ -151,6 +157,32 @@ while [ $# -gt 0 ]; do
       CLI_LOCAL="${1#*=}"
       shift
       ;;
+    --auto-update)
+      CLI_AUTO_UPDATE="true"
+      shift
+      ;;
+    --no-auto-update)
+      CLI_AUTO_UPDATE="false"
+      shift
+      ;;
+    --update-interval)
+      [ $# -ge 2 ] || { echo "Missing value for $1" >&2; exit 2; }
+      CLI_UPDATE_INTERVAL="$2"
+      shift 2
+      ;;
+    --update-interval=*)
+      CLI_UPDATE_INTERVAL="${1#*=}"
+      shift
+      ;;
+    --update-repo)
+      [ $# -ge 2 ] || { echo "Missing value for $1" >&2; exit 2; }
+      CLI_UPDATE_REPO="$2"
+      shift 2
+      ;;
+    --update-repo=*)
+      CLI_UPDATE_REPO="${1#*=}"
+      shift
+      ;;
     *)
       echo "Unknown option: $1 (try --help)" >&2
       exit 2
@@ -238,6 +270,9 @@ NODE_GROUP="${CLI_GROUP:-${NODE_GROUP:-default}}"
 REPORT_INTERVAL_SECS="${CLI_INTERVAL:-${REPORT_INTERVAL_SECS:-5}}"
 PING_TARGETS="${CLI_PING:-${PING_TARGETS:-}}"
 PING_TIMEOUT_MS="${CLI_PING_TIMEOUT:-${PING_TIMEOUT_MS:-}}"
+AUTO_UPDATE="${CLI_AUTO_UPDATE:-${AUTO_UPDATE:-}}"
+AUTO_UPDATE_INTERVAL_SECS="${CLI_UPDATE_INTERVAL:-${AUTO_UPDATE_INTERVAL_SECS:-}}"
+UPDATE_REPO="${CLI_UPDATE_REPO:-${UPDATE_REPO:-}}"
 
 ARCH=$(uname -m)
 case "${ARCH}" in
@@ -303,6 +338,15 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     if [ -n "${PING_TIMEOUT_MS}" ]; then
       printf 'PING_TIMEOUT_MS=%s\n' "${PING_TIMEOUT_MS}"
     fi
+    if [ -n "${AUTO_UPDATE}" ]; then
+      printf 'AUTO_UPDATE=%s\n' "${AUTO_UPDATE}"
+    fi
+    if [ -n "${AUTO_UPDATE_INTERVAL_SECS}" ]; then
+      printf 'AUTO_UPDATE_INTERVAL_SECS=%s\n' "${AUTO_UPDATE_INTERVAL_SECS}"
+    fi
+    if [ -n "${UPDATE_REPO}" ]; then
+      printf 'UPDATE_REPO=%s\n' "${UPDATE_REPO}"
+    fi
   } > /etc/pulse-probe.env
   umask 022
   chmod 600 /etc/pulse-probe.env
@@ -349,6 +393,15 @@ if command -v openrc-run >/dev/null 2>&1 && [ -d /run/openrc ]; then
     if [ -n "${PING_TIMEOUT_MS}" ]; then
       printf 'PING_TIMEOUT_MS=%s\n' "$(sh_quote "${PING_TIMEOUT_MS}")"
     fi
+    if [ -n "${AUTO_UPDATE}" ]; then
+      printf 'AUTO_UPDATE=%s\n' "$(sh_quote "${AUTO_UPDATE}")"
+    fi
+    if [ -n "${AUTO_UPDATE_INTERVAL_SECS}" ]; then
+      printf 'AUTO_UPDATE_INTERVAL_SECS=%s\n' "$(sh_quote "${AUTO_UPDATE_INTERVAL_SECS}")"
+    fi
+    if [ -n "${UPDATE_REPO}" ]; then
+      printf 'UPDATE_REPO=%s\n' "$(sh_quote "${UPDATE_REPO}")"
+    fi
   } > /etc/conf.d/pulse-probe
   chmod 600 /etc/conf.d/pulse-probe
 
@@ -384,7 +437,7 @@ EOF
 fi
 
 # 3) Minimal Alpine / container without init
-export PANEL_URL INGEST_TOKEN NODE_ID NODE_NAME NODE_GROUP REPORT_INTERVAL_SECS PING_TARGETS PING_TIMEOUT_MS
+export PANEL_URL INGEST_TOKEN NODE_ID NODE_NAME NODE_GROUP REPORT_INTERVAL_SECS PING_TARGETS PING_TIMEOUT_MS AUTO_UPDATE AUTO_UPDATE_INTERVAL_SECS UPDATE_REPO
 if [ "${FOREGROUND:-0}" = "1" ]; then
   exec "${BIN_DEST}"
 fi

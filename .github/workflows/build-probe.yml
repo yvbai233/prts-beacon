@@ -68,7 +68,7 @@ jobs:
             -e CARGO_HOME=/tmp/cargo \
             -e RUSTFLAGS="-C target-feature=+crt-static" \
             rust:1-alpine \
-            sh -ec "apk add --no-cache build-base && cargo build --release --target ${{ matrix.target }} && chown -R $(id -u):$(id -g) target" 2>&1 | tee /tmp/build.log
+            sh -ec "apk add --no-cache build-base && cargo test --target ${{ matrix.target }} && cargo build --release --target ${{ matrix.target }} && chown -R $(id -u):$(id -g) target" 2>&1 | tee /tmp/build.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
             tail -n 30 /tmp/build.log | while IFS= read -r line; do
