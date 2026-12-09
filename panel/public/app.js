@@ -7,13 +7,20 @@
   const MAX_HISTORY = 60;
   const HEARTBEAT_MS = 25000;
   const PING_COLORS = [
-    "var(--cyan)",
-    "var(--orange)",
-    "var(--amber)",
-    "var(--rhodes-blue)",
-    "#4ade80",
-    "#c084fc",
+    "var(--ping-0)",
+    "var(--ping-1)",
+    "var(--ping-2)",
+    "var(--ping-3)",
+    "var(--ping-4)",
+    "var(--ping-5)",
   ];
+  const VALID_THEMES = new Set(["prts", "daylight"]);
+  const THEME_META_COLORS = {
+    prts: "#111215",
+    daylight: "#E4E9EF",
+  };
+
+  const domTheme = document.documentElement.getAttribute("data-theme");
 
   const state = {
     nodes: new Map(),
@@ -23,6 +30,8 @@
     selectedId: null,
     activeGroup: "all",
     search: "",
+    theme: VALID_THEMES.has(domTheme) ? domTheme : "prts",
+    themeSeq: 0,
     viewToken: localStorage.getItem("pulse_view_token") || "",
     ws: null,
     reconnectDelay: 1000,
@@ -35,6 +44,8 @@
   };
 
   const els = {
+    themeSwitch: document.getElementById("theme-switch"),
+    themeMeta: document.querySelector('meta[name="theme-color"]'),
     wsStatus: document.getElementById("ws-status"),
     wsStatusText: document.getElementById("ws-status-text"),
     sysClock: document.getElementById("sys-clock"),
@@ -498,6 +509,72 @@
     });
   }
 
+  function applyTheme(themeName) {
+    const resolved = VALID_THEMES.has(themeName) ? themeName : "prts";
+    state.theme = resolved;
+    if (document.documentElement.getAttribute("data-theme") !== resolved) {
+      document.documentElement.setAttribute("data-theme", resolved);
+    }
+    if (els.themeMeta && THEME_META_COLORS[resolved]) {
+      els.themeMeta.setAttribute("content", THEME_META_COLORS[resolved]);
+    }
+    if (els.themeSwitch) {
+      for (const btn of els.themeSwitch.querySelectorAll("[data-theme-value]")) {
+        const val = btn.getAttribute("data-theme-value");
+        btn.setAttribute("aria-pressed", val === resolved ? "true" : "false");
+      }
+    }
+  }
+
+  async function saveTheme(nextTheme) {
+    if (!VALID_THEMES.has(nextTheme) || nextTheme === state.theme) return;
+    const prevTheme = state.theme;
+    const seq = ++state.themeSeq;
+    applyTheme(nextTheme);
+
+    try {
+      const headers = { "Content-Type": "application/json" };
+      if (state.viewToken) {
+        headers.Authorization = `Bearer ${state.viewToken}`;
+      }
+      const res = await fetch("/api/theme", {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ theme: nextTheme }),
+      });
+      if (seq !== state.themeSeq) return;
+      if (res.status === 401) {
+        applyTheme(prevTheme);
+        showAuthPrompt(true);
+        return;
+      }
+      if (!res.ok) {
+        applyTheme(prevTheme);
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (seq === state.themeSeq && data && VALID_THEMES.has(data.theme)) {
+        applyTheme(data.theme);
+      }
+    } catch {
+      if (seq === state.themeSeq) {
+        applyTheme(prevTheme);
+      }
+    }
+  }
+
+  if (els.themeSwitch) {
+    els.themeSwitch.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-theme-value]");
+      if (!btn) return;
+      const nextTheme = btn.getAttribute("data-theme-value");
+      if (nextTheme) {
+        saveTheme(nextTheme);
+      }
+    });
+  }
+  applyTheme(state.theme);
+
   function updateClock() {
     if (!els.sysClock) return;
     const now = new Date();
@@ -777,9 +854,9 @@
     const areaPts = `${firstX},${h - 1} ${linePts} ${last[0].toFixed(1)},${h - 1}`;
 
     return `<svg class="sparkline" viewBox="0 0 ${w} ${h}" aria-hidden="true">
-      <polygon fill="var(--deep-navy)" fill-opacity="0.45" points="${areaPts}" />
+      <polygon fill="var(--chart-area-fill)" fill-opacity="var(--spark-area-opacity)" points="${areaPts}" />
       <polyline fill="none" stroke="var(--cyan)" stroke-width="1.5" points="${linePts}" />
-      <rect x="${(last[0] - 1.5).toFixed(1)}" y="${(last[1] - 1.5).toFixed(1)}" width="3" height="3" fill="var(--ink-100)" />
+      <rect class="chart-marker" style="color:var(--cyan)" x="${(last[0] - 1.5).toFixed(1)}" y="${(last[1] - 1.5).toFixed(1)}" width="3" height="3" />
     </svg>`;
   }
 
@@ -974,7 +1051,7 @@
     let svg = [0.25, 0.5, 0.75]
       .map((r) => {
         const y = (padT + innerH * r).toFixed(1);
-        return `<line x1="0" y1="${y}" x2="${w}" y2="${y}" stroke="var(--border-steel)" stroke-width="0.75" stroke-dasharray="2,2" />`;
+        return `<line x1="0" y1="${y}" x2="${w}" y2="${y}" stroke="var(--chart-grid)" stroke-width="0.75" stroke-dasharray="2,2" />`;
       })
       .join("");
 
@@ -1043,7 +1120,7 @@
           if (lineIdx === 0 && drawArea) {
             const firstX = seg[0][0].toFixed(1);
             const lastX = seg[seg.length - 1][0].toFixed(1);
-            svg += `<polygon fill="var(--deep-navy)" fill-opacity="0.34" points="${firstX},${baseY.toFixed(
+            svg += `<polygon fill="var(--chart-area-fill)" fill-opacity="var(--chart-area-opacity)" points="${firstX},${baseY.toFixed(
               1
             )} ${ptsStr} ${lastX},${baseY.toFixed(1)}" />`;
           }
@@ -1053,9 +1130,9 @@
         seg.forEach(([x, y, idx], pos) => {
           const isEndpoint = pos === 0 || pos === seg.length - 1;
           if (isEndpoint || idx % markerStep === 0) {
-            svg += `<rect x="${(x - 1.5).toFixed(1)}" y="${(y - 1.5).toFixed(
+            svg += `<rect class="chart-marker" style="color:${line.color}" x="${(x - 1.5).toFixed(1)}" y="${(y - 1.5).toFixed(
               1
-            )}" width="3" height="3" fill="var(--ink-100)" />`;
+            )}" width="3" height="3" />`;
           }
           lastCoord = [x, y];
         });
@@ -1066,7 +1143,7 @@
           1
         )}" x2="${lastCoord[0].toFixed(1)}" y2="${baseY.toFixed(
           1
-        )}" stroke="var(--ink-35)" stroke-width="1" stroke-dasharray="2,2" />`;
+        )}" stroke="var(--chart-crosshair)" stroke-width="1" stroke-dasharray="2,2" />`;
       }
     });
 
@@ -1283,8 +1360,12 @@
   }
 
   // Data hydration & WebSocket lifecycle
-  function applySnapshot(nodes, historyObj, panelVersion) {
+  function applySnapshot(nodes, historyObj, panelVersion, theme) {
     checkPanelHotReload(panelVersion);
+    if (theme && VALID_THEMES.has(theme)) {
+      state.themeSeq++;
+      applyTheme(theme);
+    }
     state.nodes.clear();
     state.history.clear();
     for (const node of nodes || []) {
@@ -1331,7 +1412,7 @@
       if (!res.ok) return false;
       const data = await res.json();
       showAuthPrompt(false);
-      applySnapshot(data.nodes, data.history, data.panel_version);
+      applySnapshot(data.nodes, data.history, data.panel_version, data.theme);
       return true;
     } catch {
       return false;
@@ -1408,7 +1489,12 @@
       try {
         const msg = JSON.parse(event.data);
         if (msg.type === "snapshot") {
-          applySnapshot(msg.nodes, msg.history, msg.panel_version);
+          applySnapshot(msg.nodes, msg.history, msg.panel_version, msg.theme);
+        } else if (msg.type === "theme") {
+          if (msg.theme && VALID_THEMES.has(msg.theme)) {
+            state.themeSeq++;
+            applyTheme(msg.theme);
+          }
         } else if (msg.type === "update") {
           applyUpdate(msg.node, msg.point);
         } else if (msg.type === "remove") {

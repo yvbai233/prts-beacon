@@ -1,12 +1,16 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+  DEFAULT_THEME,
   type Env,
   type HistoryPoint,
   type NodeState,
   type PanelUpdateRecord,
   type PingMetric,
   type ServerMessage,
+  type UiTheme,
   isValidNodeId,
+  isValidTheme,
+  normalizeTheme,
   validateProbePayload,
 } from "./types";
 import { PANEL_VERSION } from "./version";
@@ -135,6 +139,7 @@ export class MonitorHub extends DurableObject<Env> {
   private history: Map<string, HistoryPoint[]> = new Map();
   private probeUpdateEpoch: number | null = null;
   private panelUpdateLockUntil = 0;
+  private uiTheme: UiTheme | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -184,7 +189,16 @@ export class MonitorHub extends DurableObject<Env> {
         history: snapshot.history,
         panel_version: snapshot.panel_version,
         probe_update_epoch: snapshot.probe_update_epoch,
+        theme: snapshot.theme,
       });
+    }
+
+    if (request.method === "GET" && path === "/theme") {
+      return Response.json({ ok: true, theme: this.getUiTheme() });
+    }
+
+    if ((request.method === "PUT" || request.method === "POST") && path === "/theme") {
+      return this.handleSetTheme(request);
     }
 
     if (request.method === "POST" && path === "/trigger-probe-update") {
@@ -454,6 +468,47 @@ export class MonitorHub extends DurableObject<Env> {
     return Response.json({ ok: true });
   }
 
+  private getUiTheme(): UiTheme {
+    if (this.uiTheme !== null) {
+      return this.uiTheme;
+    }
+    const rows = this.ctx.storage.sql
+      .exec<{ value: string }>("SELECT value FROM meta WHERE key = 'ui_theme'")
+      .toArray();
+    const theme = rows.length > 0 ? normalizeTheme(rows[0].value) : DEFAULT_THEME;
+    this.uiTheme = theme;
+    return theme;
+  }
+
+  private async handleSetTheme(request: Request): Promise<Response> {
+    let raw: unknown;
+    try {
+      raw = await readJsonBounded(request, 256);
+    } catch (err) {
+      if (err instanceof PayloadTooLargeError) {
+        return Response.json({ error: "Payload too large" }, { status: 413 });
+      }
+      return Response.json({ error: "Invalid JSON payload" }, { status: 400 });
+    }
+
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return Response.json({ error: "Invalid theme payload" }, { status: 400 });
+    }
+    const candidate = (raw as { theme?: unknown }).theme;
+    if (!isValidTheme(candidate)) {
+      return Response.json({ error: "Unsupported theme" }, { status: 400 });
+    }
+
+    this.ctx.storage.sql.exec(
+      `INSERT INTO meta (key, value) VALUES ('ui_theme', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      candidate
+    );
+    this.uiTheme = candidate;
+    this.broadcast({ type: "theme", theme: candidate });
+    return Response.json({ ok: true, theme: candidate });
+  }
+
   private handleDeleteNode(id: string): Response {
     if (!id || !isValidNodeId(id)) {
       return Response.json({ error: "Invalid node id" }, { status: 400 });
@@ -552,6 +607,7 @@ export class MonitorHub extends DurableObject<Env> {
       history: historyObj,
       panel_version: PANEL_VERSION,
       probe_update_epoch: this.getProbeUpdateEpoch(),
+      theme: this.getUiTheme(),
     };
   }
 

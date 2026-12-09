@@ -1,6 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isValidNodeId, timingSafeEqual, validateProbePayload } from "../src/types.ts";
+import {
+  DEFAULT_THEME,
+  THEME_META_COLORS,
+  VALID_THEMES,
+  isValidNodeId,
+  isValidTheme,
+  normalizeTheme,
+  timingSafeEqual,
+  validateProbePayload,
+} from "../src/types.ts";
 import {
   extractReleaseTagFromLocation,
   isNewerVersion,
@@ -531,4 +540,36 @@ test("performWorkerSelfUpdate aborts on SHA-256 mismatch or missing MONITOR_HUB 
     /missing MONITOR_HUB Durable Object binding/
   );
   assert.equal(putCalled, false);
+});
+
+test("theme helpers validate allowed themes, meta colors, and SSR fallback", () => {
+  assert.deepEqual(VALID_THEMES, ["prts", "daylight"]);
+  assert.equal(DEFAULT_THEME, "prts");
+  for (const theme of VALID_THEMES) {
+    assert.equal(typeof THEME_META_COLORS[theme], "string");
+    assert.match(THEME_META_COLORS[theme], /^#[0-9a-f]{6}$/i);
+    assert.equal(isValidTheme(theme), true);
+    assert.equal(normalizeTheme(theme), theme);
+  }
+
+  for (const invalid of ["PRTS", "light", "dark", "", " ", null, undefined, 123, {}]) {
+    assert.equal(isValidTheme(invalid), false);
+    assert.equal(normalizeTheme(invalid), DEFAULT_THEME);
+  }
+});
+
+test("validatePanelBundle accepts SSR root run_worker_first routes", () => {
+  const bundle = makeTestBundle({
+    assets_config: {
+      run_worker_first: ["/", "/index.html", "/api/*"],
+      _headers: "/*\n  X-Content-Type-Options: nosniff\n",
+    },
+  });
+  const validated = validatePanelBundle(bundle, "1.2.0");
+  assert.ok(validated);
+  assert.deepEqual(validated.assets_config.run_worker_first, [
+    "/",
+    "/index.html",
+    "/api/*",
+  ]);
 });
