@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "1.3.0";
+  const APP_VERSION = "1.3.1";
   const UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000;
   const OFFLINE_THRESHOLD_MS = 20000;
   const MAX_HISTORY = 60;
@@ -642,7 +642,7 @@
 
   const RAW_INSTALL_SCRIPT_URL =
     "https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh";
-  const DEFAULT_CN_MIRROR = "https://ghfast.top";
+  const DEFAULT_CN_MIRROR = "https://gh-proxy.com";
 
   function normalizeProxyOrigin(raw) {
     const cleaned = String(raw ?? "")
@@ -663,17 +663,22 @@
     const customMirror = normalizeProxyOrigin(els.deployMirrorCustomInput?.value || "");
 
     let scriptUrl = RAW_INSTALL_SCRIPT_URL;
-    let customProxyFlag = "";
+    let selectedProxy = "";
+    let useMirrorFallback = false;
     if (useCnMirror) {
       if (mirrorSelection === "custom") {
-        const prefix = customMirror || DEFAULT_CN_MIRROR;
-        scriptUrl = `${prefix}/${RAW_INSTALL_SCRIPT_URL}`;
         if (customMirror) {
-          customProxyFlag = customMirror;
+          selectedProxy = customMirror;
+          scriptUrl = `${customMirror}/${RAW_INSTALL_SCRIPT_URL}`;
+        } else {
+          selectedProxy = DEFAULT_CN_MIRROR;
+          useMirrorFallback = true;
+          scriptUrl = `${DEFAULT_CN_MIRROR}/${RAW_INSTALL_SCRIPT_URL}`;
         }
       } else {
-        const prefix = normalizeProxyOrigin(mirrorSelection) || DEFAULT_CN_MIRROR;
-        scriptUrl = `${prefix}/${RAW_INSTALL_SCRIPT_URL}`;
+        selectedProxy = normalizeProxyOrigin(mirrorSelection) || DEFAULT_CN_MIRROR;
+        useMirrorFallback = true;
+        scriptUrl = `${selectedProxy}/${RAW_INSTALL_SCRIPT_URL}`;
       }
     }
 
@@ -700,10 +705,11 @@
       flags.push(`  --ping ${shellArg(pingCustom)}`);
     }
     if (useCnMirror) {
-      if (customProxyFlag) {
-        flags.push(`  --gh-proxy ${shellArg(customProxyFlag)}`);
-      } else {
+      if (useMirrorFallback) {
         flags.push("  --cn");
+      }
+      if (selectedProxy) {
+        flags.push(`  --gh-proxy ${shellArg(selectedProxy)}`);
       }
     }
     if (!autoUpdate) {

@@ -55,7 +55,7 @@
 
 脚本会自动识别 `x86_64` / `aarch64` 架构、**自动检测中国大陆地区并走 GitHub 加速镜像下载（多源自动回退 + ELF/SHA-256 校验）**、清理残留旧进程，并自动接入 **systemd**（Debian/Ubuntu/CentOS/Rocky/Alma）、**OpenRC**（Alpine Linux）或精简容器后台服务。
 
-> **中国大陆服务器拉取脚本提示**：若目标机器直连 `raw.githubusercontent.com` 超时，可直接为脚本地址加上加速前缀（如 `https://ghfast.top/https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh`）；进入脚本后会自动检测地区并加速拉取二进制，也可通过 `--gh-proxy <URL|none>`（环境变量 `GH_PROXY`）或 `--cn` / `--no-cn`（环境变量 `CN=true|false`）手动覆盖。
+> **中国大陆服务器拉取脚本提示**：若目标机器直连 `raw.githubusercontent.com` 超时，可直接为脚本地址加上加速前缀（如 `https://gh-proxy.com/https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh`）；进入脚本后会自动检测地区并加速拉取二进制，也可通过 `--gh-proxy <URL|none>`（环境变量 `GH_PROXY`）或 `--cn` / `--no-cn`（环境变量 `CN=true|false`）手动覆盖（同时传入 `--cn --gh-proxy <URL>` 可将该镜像置顶并保留多源回退）。
 
 常用日常管理命令：
 

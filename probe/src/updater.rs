@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_UPDATE_REPO: &str = "yvbai233/prts-beacon";
 pub const DEFAULT_UPDATE_INTERVAL_SECS: u64 = 21600;
 pub const DEFAULT_CN_PROXIES: &[&str] = &[
-    "https://ghfast.top",
     "https://gh-proxy.com",
+    "https://edgeone.gh-proxy.org",
     "https://gh-proxy.org",
     "https://wget.la",
 ];
@@ -169,6 +169,7 @@ pub enum UpdateOutcome {
 pub enum ProxyPolicy {
     Auto,
     ForceMirrors,
+    PreferredWithMirrors(String),
     DirectOnly,
     Custom(String),
 }
@@ -208,6 +209,19 @@ pub fn parse_proxy_policy(
                         "invalid update proxy URL '{raw}' (expected http(s)://..., 'auto', or 'none')"
                     )
                 })?;
+                if let Some(cn) = cn_raw.map(str::trim).filter(|s| !s.is_empty()) {
+                    match cn.to_ascii_lowercase().as_str() {
+                        "1" | "true" | "yes" | "on" => {
+                            return Ok(ProxyPolicy::PreferredWithMirrors(normalized));
+                        }
+                        "0" | "false" | "no" | "off" | "auto" => {}
+                        _ => {
+                            return Err(format!(
+                                "invalid CN value '{cn}' (expected true, false, or auto)"
+                            ));
+                        }
+                    }
+                }
                 return Ok(ProxyPolicy::Custom(normalized));
             }
         }
@@ -234,6 +248,16 @@ pub fn build_source_list(policy: &ProxyPolicy, detected_cn: Option<bool>) -> Vec
     match policy {
         ProxyPolicy::DirectOnly => vec![None],
         ProxyPolicy::Custom(prefix) => vec![Some(prefix.clone())],
+        ProxyPolicy::PreferredWithMirrors(prefix) => {
+            let mut list = vec![Some(prefix.clone())];
+            for m in DEFAULT_CN_PROXIES {
+                if *m != prefix.as_str() {
+                    list.push(Some((*m).to_string()));
+                }
+            }
+            list.push(None);
+            list
+        }
         ProxyPolicy::ForceMirrors => {
             let mut list: Vec<Option<String>> = mirrors().collect();
             list.push(None);
@@ -977,8 +1001,8 @@ mod tests {
     #[test]
     fn test_proxy_policy_and_source_list() {
         assert_eq!(
-            normalize_proxy_prefix("https://ghfast.top///"),
-            Some("https://ghfast.top".to_string())
+            normalize_proxy_prefix("https://gh-proxy.com///"),
+            Some("https://gh-proxy.com".to_string())
         );
         assert_eq!(
             normalize_proxy_prefix("https://My.Proxy/Path/"),
@@ -999,6 +1023,12 @@ mod tests {
             Ok(ProxyPolicy::Custom("https://My.Proxy/Path".to_string()))
         );
         assert_eq!(
+            parse_proxy_policy(Some("https://wget.la/"), Some("true")),
+            Ok(ProxyPolicy::PreferredWithMirrors(
+                "https://wget.la".to_string()
+            ))
+        );
+        assert_eq!(
             parse_proxy_policy(Some("auto"), Some("true")),
             Ok(ProxyPolicy::ForceMirrors)
         );
@@ -1008,11 +1038,31 @@ mod tests {
         );
         assert!(parse_proxy_policy(Some("not-a-url"), None).is_err());
         assert!(parse_proxy_policy(None, Some("maybe")).is_err());
+        assert!(parse_proxy_policy(Some("https://wget.la"), Some("maybe")).is_err());
 
         let cn_sources = build_source_list(&ProxyPolicy::Auto, Some(true));
         assert_eq!(cn_sources.len(), DEFAULT_CN_PROXIES.len() + 1);
-        assert_eq!(cn_sources.first().unwrap().as_deref(), Some("https://ghfast.top"));
+        assert_eq!(
+            cn_sources.first().unwrap().as_deref(),
+            Some("https://gh-proxy.com")
+        );
         assert_eq!(cn_sources.last().unwrap(), &None);
+
+        let pref_sources = build_source_list(
+            &ProxyPolicy::PreferredWithMirrors("https://wget.la".to_string()),
+            None,
+        );
+        assert_eq!(pref_sources.len(), DEFAULT_CN_PROXIES.len() + 1);
+        assert_eq!(pref_sources[0].as_deref(), Some("https://wget.la"));
+        assert_eq!(pref_sources[1].as_deref(), Some("https://gh-proxy.com"));
+        assert_eq!(pref_sources.last().unwrap(), &None);
+        assert_eq!(
+            pref_sources
+                .iter()
+                .filter(|s| s.as_deref() == Some("https://wget.la"))
+                .count(),
+            1
+        );
 
         assert_eq!(
             build_source_list(&ProxyPolicy::Auto, Some(false)),
@@ -1022,15 +1072,15 @@ mod tests {
         let unknown_sources = build_source_list(&ProxyPolicy::Auto, None);
         assert_eq!(unknown_sources.len(), DEFAULT_CN_PROXIES.len() + 1);
         assert_eq!(unknown_sources.first().unwrap(), &None);
-        assert_eq!(unknown_sources[1].as_deref(), Some("https://ghfast.top"));
+        assert_eq!(unknown_sources[1].as_deref(), Some("https://gh-proxy.com"));
 
         assert_eq!(
             build_source_list(&ProxyPolicy::Custom("https://p.test".to_string()), Some(true)),
             vec![Some("https://p.test".to_string())]
         );
         assert_eq!(
-            format_github_url(Some("https://ghfast.top"), "https://github.com/a/b"),
-            "https://ghfast.top/https://github.com/a/b"
+            format_github_url(Some("https://gh-proxy.com"), "https://github.com/a/b"),
+            "https://gh-proxy.com/https://github.com/a/b"
         );
         assert_eq!(
             format_github_url(None, "https://github.com/a/b"),

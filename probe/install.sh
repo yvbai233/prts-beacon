@@ -224,7 +224,7 @@ PERSIST_GH_PROXY=""
 PERSIST_CN=""
 BIN_DEST="${CLI_BIN:-${BIN_DEST:-/usr/local/bin/pulse-probe}}"
 LOCAL_BIN="${CLI_LOCAL:-${LOCAL_BIN:-}}"
-DEFAULT_CN_PROXIES="https://ghfast.top https://gh-proxy.com https://gh-proxy.org https://wget.la"
+DEFAULT_CN_PROXIES="https://gh-proxy.com https://edgeone.gh-proxy.org https://gh-proxy.org https://wget.la"
 HTTP_CLIENT=""
 TMP_BIN=""
 
@@ -524,6 +524,17 @@ download_and_verify_from_source() {
   esac
 }
 
+append_cn_fallbacks() {
+  _pref="$1"
+  _out="${_pref}"
+  for _m in ${DEFAULT_CN_PROXIES}; do
+    if [ "${_m}" != "${_pref}" ]; then
+      _out="${_out} ${_m}"
+    fi
+  done
+  printf '%s' "${_out} DIRECT"
+}
+
 resolve_download_sources() {
   _proxy_lower=$(printf '%s' "${GH_PROXY_RAW}" | tr 'A-Z' 'a-z')
   _cn_lower=$(printf '%s' "${CN_MODE_RAW}" | tr 'A-Z' 'a-z')
@@ -546,10 +557,25 @@ resolve_download_sources() {
         echo "Invalid --gh-proxy / GH_PROXY URL: ${GH_PROXY_RAW} (expected http(s)://..., 'auto', or 'none')" >&2
         exit 2
       fi
-      echo "Using custom GitHub proxy: ${_custom_proxy}"
-      PERSIST_GH_PROXY="${_custom_proxy}"
-      DOWNLOAD_SOURCES="${_custom_proxy}"
-      return 0
+      case "${_cn_lower}" in
+        1|true|yes|on)
+          echo "Using preferred GitHub proxy: ${_custom_proxy} (with China Mainland mirror fallback)."
+          PERSIST_GH_PROXY="${_custom_proxy}"
+          PERSIST_CN="true"
+          DOWNLOAD_SOURCES=$(append_cn_fallbacks "${_custom_proxy}")
+          return 0
+          ;;
+        ""|auto|0|false|no|off)
+          echo "Using custom GitHub proxy: ${_custom_proxy}"
+          PERSIST_GH_PROXY="${_custom_proxy}"
+          DOWNLOAD_SOURCES="${_custom_proxy}"
+          return 0
+          ;;
+        *)
+          echo "Invalid --cn / CN value: ${CN_MODE_RAW} (expected true, false, or auto)" >&2
+          exit 2
+          ;;
+      esac
       ;;
   esac
 
@@ -604,12 +630,16 @@ prepare_persist_proxy_env() {
         ;;
     esac
   fi
-  if [ -z "${PERSIST_GH_PROXY}" ] && [ -z "${PERSIST_CN}" ] && [ -n "${CN_MODE_RAW}" ]; then
+  if [ "${PERSIST_GH_PROXY}" != "none" ] && [ -z "${PERSIST_CN}" ] && [ -n "${CN_MODE_RAW}" ]; then
     _c_lower=$(printf '%s' "${CN_MODE_RAW}" | tr 'A-Z' 'a-z')
     case "${_c_lower}" in
       auto) ;;
       1|true|yes|on) PERSIST_CN="true" ;;
-      0|false|no|off) PERSIST_CN="false" ;;
+      0|false|no|off)
+        if [ -z "${PERSIST_GH_PROXY}" ]; then
+          PERSIST_CN="false"
+        fi
+        ;;
       *)
         echo "Invalid --cn / CN value: ${CN_MODE_RAW} (expected true, false, or auto)" >&2
         exit 2

@@ -57,7 +57,7 @@ Default `*.workers.dev` subdomains can be throttled or unreachable on certain ne
 
 The installer detects `x86_64` / `aarch64`, **auto-detects Mainland China hosts to download via GitHub acceleration mirrors (multi-mirror fallback + ELF/SHA-256 verification)**, stops any legacy/stale probe process, and configures **systemd** (Debian/Ubuntu/CentOS/Rocky/Alma), **OpenRC** (Alpine Linux), or a container background/foreground process automatically.
 
-> **Mainland China network tip**: If `raw.githubusercontent.com` itself is unreachable on the host, prepend a GitHub mirror to the installer URL (e.g. `https://ghfast.top/https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh`). Once running, the script automatically detects CN hosts and accelerates binary downloads, or you can override manually with `--gh-proxy <URL|none>` (`GH_PROXY`) or `--cn` / `--no-cn` (`CN=true|false`).
+> **Mainland China network tip**: If `raw.githubusercontent.com` itself is unreachable on the host, prepend a GitHub mirror to the installer URL (e.g. `https://gh-proxy.com/https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh`). Once running, the script automatically detects CN hosts and accelerates binary downloads, or you can override manually with `--gh-proxy <URL|none>` (`GH_PROXY`) or `--cn` / `--no-cn` (`CN=true|false`; combine `--cn --gh-proxy <URL>` to prioritize that mirror with automatic fallback).
 
 Common service commands:
 

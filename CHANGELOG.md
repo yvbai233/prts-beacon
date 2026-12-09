@@ -2,6 +2,15 @@
 
 本项目遵循 [语义化版本规范 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [v1.3.1] - 2026-12-09
+
+修复中国大陆加速镜像源列表与面板所选镜像未同步透传给安装脚本的问题。
+
+- **移除失效镜像 `ghfast.top`**：从 `probe/install.sh`、`probe/install-alpine.sh`、`probe/src/updater.rs`、面板命令生成器及三语文档中全面移除 `ghfast.top`，默认内置镜像池调整为 `gh-proxy.com`、`edgeone.gh-proxy.org`、`gh-proxy.org`、`wget.la`。
+- **面板所选镜像全链路同步与回退**：在网页端「+ 接入探针」勾选中国大陆加速并选择内置镜像源时，生成的命令同步附带 `--cn --gh-proxy "<所选镜像>"`；安装脚本与探针 Rust 自更新模块将 `--gh-proxy` 指定的镜像置顶为第一优先源，并在失败时自动去重回退至其余内置镜像与直连 GitHub。
+
+---
+
 ## [v1.3.0] - 2026-12-09
 
 引入双主题云端同步、三语文档体系以及面向中国大陆网络环境的探针全链路 GitHub 加速回退机制。

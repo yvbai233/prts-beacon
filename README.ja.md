@@ -57,7 +57,7 @@
 
 インストーラーが `x86_64` / `aarch64` を自動判別し、**中国本土サーバーを自動検知して GitHub 加速ミラー経由で取得（複数ミラー自動フォールバック + ELF/SHA-256 検証）**、旧プロセスを停止したうえで **systemd**（Debian / Ubuntu / CentOS / Rocky / Alma）、**OpenRC**（Alpine Linux）、またはコンテナ常駐プロセスとして自動登録します。
 
-> **中国本土環境でのヒント**：`raw.githubusercontent.com` 自体へ接続しづらい場合は、スクリプト URL の先頭にミラーを付与して取得できます（例：`https://ghfast.top/https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh`）。実行後は地域を自動判定してバイナリを加速ダウンロードし、`--gh-proxy <URL|none>`（環境変数 `GH_PROXY`）や `--cn` / `--no-cn`（環境変数 `CN=true|false`）で手動制御も可能です。
+> **中国本土環境でのヒント**：`raw.githubusercontent.com` 自体へ接続しづらい場合は、スクリプト URL の先頭にミラーを付与して取得できます（例：`https://gh-proxy.com/https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh`）。実行後は地域を自動判定してバイナリを加速ダウンロードし、`--gh-proxy <URL|none>`（環境変数 `GH_PROXY`）や `--cn` / `--no-cn`（環境変数 `CN=true|false`）で手動制御も可能です（`--cn --gh-proxy <URL>` 併用で指定ミラーを最優先しつつフォールバックを維持）。
 
 よく使う管理コマンド：
 
