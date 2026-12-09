@@ -106,7 +106,10 @@ async function getSavedTheme(env: Env): Promise<UiTheme> {
   try {
     const hub = getHubStub(env);
     const res = await hub.fetch("https://hub.internal/theme");
-    if (!res.ok) return DEFAULT_THEME;
+    if (!res.ok) {
+      await res.body?.cancel();
+      return DEFAULT_THEME;
+    }
     const data = (await res.json().catch(() => null)) as { theme?: unknown } | null;
     return normalizeTheme(data?.theme);
   } catch {
@@ -532,6 +535,12 @@ export default {
 
       const hub = getHubStub(env);
       const res = await hub.fetch("https://hub.internal/theme");
+      if (res.status === 404) {
+        await res.body?.cancel();
+        return withApiSecurityHeaders(
+          Response.json({ ok: true, theme: DEFAULT_THEME })
+        );
+      }
       return withApiSecurityHeaders(res);
     }
 
@@ -552,6 +561,13 @@ export default {
       if (!request.headers.get("Content-Type")?.toLowerCase().includes("application/json")) {
         return withApiSecurityHeaders(
           Response.json({ error: "Expected application/json body" }, { status: 415 })
+        );
+      }
+
+      const contentLength = Number(request.headers.get("Content-Length") || 0);
+      if (Number.isFinite(contentLength) && contentLength > 1024) {
+        return withApiSecurityHeaders(
+          Response.json({ error: "Payload too large" }, { status: 413 })
         );
       }
 
@@ -612,13 +628,20 @@ export default {
       (request.method === "GET" || request.method === "HEAD") &&
       (path === "/" || path === "/index.html")
     ) {
-      const assetReq = new Request(new URL("/index.html", url.origin), {
+      const assetReq = new Request(new URL("/", url.origin), {
         method: "GET",
       });
-      const [assetRes, savedTheme] = await Promise.all([
+      const [initialAssetRes, savedTheme] = await Promise.all([
         env.ASSETS.fetch(assetReq),
         getSavedTheme(env),
       ]);
+      let assetRes = initialAssetRes;
+      if (assetRes.status === 404) {
+        await assetRes.body?.cancel();
+        assetRes = await env.ASSETS.fetch(
+          new Request(new URL("/index.html", url.origin), { method: "GET" })
+        );
+      }
 
       const contentType = assetRes.headers.get("Content-Type") || "";
       if (!assetRes.ok || !contentType.toLowerCase().includes("text/html")) {
