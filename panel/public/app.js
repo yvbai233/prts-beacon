@@ -1904,9 +1904,7 @@
   }
 
   window.addEventListener("languagechange", () => {
-    if (!i18n || i18n.getLocalePreference() === "system") {
-      refreshLocalizedUi();
-    }
+    refreshLocalizedUi();
   });
 
   window.addEventListener("storage", (e) => {

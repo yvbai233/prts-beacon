@@ -644,6 +644,11 @@ test("i18n local preferences support system default, manual overrides, and local
   assert.equal(lightEnv.i18n.getLocalePreference(), "zh-TW");
   assert.equal(lightEnv.i18n.getLocale(), "zh-TW");
   assert.equal(lightEnv.store.get("prts_lang_pref"), "zh-TW");
+  // tSystem always follows browser language (ja-JP), ignoring manual UI override (zh-TW)
+  assert.equal(lightEnv.i18n.tSystem("langSystem"), "システム");
+  assert.equal(lightEnv.i18n.tSystem("langSystem", null, ["zh-CN"]), "跟随系统");
+  assert.equal(lightEnv.i18n.tSystem("langSystem", null, ["zh-TW"]), "跟隨系統");
+  assert.equal(lightEnv.i18n.tSystem("langSystem", null, ["en-US"]), "System");
 
   // Switching back to "system" removes localStorage key and re-follows device
   lightEnv.i18n.setThemePreference("system");

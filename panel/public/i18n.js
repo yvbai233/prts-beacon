@@ -1029,8 +1029,8 @@
     return applyTheme(normalized, root);
   }
 
-  function t(key, vars) {
-    const dict = MESSAGES[currentLocale] || MESSAGES.en;
+  function tForLocale(locale, key, vars) {
+    const dict = MESSAGES[locale] || MESSAGES.en;
     const raw = Object.prototype.hasOwnProperty.call(dict, key)
       ? dict[key]
       : Object.prototype.hasOwnProperty.call(MESSAGES.en, key)
@@ -1040,6 +1040,14 @@
     return raw.replace(/\{([A-Za-z0-9_]+)\}/g, (match, name) =>
       Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match
     );
+  }
+
+  function t(key, vars) {
+    return tForLocale(currentLocale, key, vars);
+  }
+
+  function tSystem(key, vars, langsInput) {
+    return tForLocale(detectLocale(langsInput), key, vars);
   }
 
   const DEFAULT_PING_REGION_LABELS = {
@@ -1070,6 +1078,10 @@
     for (const el of doc.querySelectorAll("[data-i18n]")) {
       const key = el.getAttribute("data-i18n");
       if (key) el.textContent = t(key);
+    }
+    for (const el of doc.querySelectorAll("[data-i18n-system]")) {
+      const key = el.getAttribute("data-i18n-system");
+      if (key) el.textContent = tSystem(key);
     }
     for (const el of doc.querySelectorAll("[data-i18n-html]")) {
       const key = el.getAttribute("data-i18n-html");
@@ -1123,6 +1135,7 @@
     syncThemeFromStorage,
     localizePingName,
     t,
+    tSystem,
     applyDocumentI18n,
   };
 })();
