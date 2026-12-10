@@ -1,4 +1,4 @@
-export const PANEL_VERSION = "2.0.0";
+export const PANEL_VERSION = "2.1.0";
 export const DEFAULT_UPDATE_REPO = "yvbai233/prts-beacon";
 const UPDATE_CACHE_TTL_MS = 30 * 60 * 1000;
 const ERROR_CACHE_TTL_MS = 60 * 1000;

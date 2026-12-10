@@ -810,3 +810,47 @@ test("panel uses local theme/language preferences with follow-system default and
     );
   }
 });
+
+test("panel transition animations include View Transitions, fallback fade, GPU bars, and reduced-motion guardrails", () => {
+  const css = fs.readFileSync(path.join(PANEL_ROOT, "public", "styles.css"), "utf8");
+  const appJs = fs.readFileSync(path.join(PANEL_ROOT, "public", "app.js"), "utf8");
+
+  // Balanced braces in styles.css
+  let depth = 0;
+  for (const ch of css) {
+    if (ch === "{") depth++;
+    else if (ch === "}") depth--;
+    assert.ok(depth >= 0, "CSS closing brace exceeded opening brace");
+  }
+  assert.equal(depth, 0, "CSS braces must be balanced");
+
+  // Native spring tokens & bidirectional motion rules
+  assert.match(css, /--ease-spring:/);
+  assert.match(css, /--ease-spring-overshoot:/);
+  assert.match(css, /:root\.is-theme-vt::view-transition-new\(root\)/);
+  assert.match(css, /:root\.is-theme-transitioning/);
+  assert.match(css, /\.shell\.is-locale-switching/);
+  assert.match(css, /\.fleet-table tbody tr\.is-row-entering/);
+  assert.match(css, /\.status-diamond:not\(\.offline\)::after/);
+  assert.match(css, /\.bar-fill\s*\{[\s\S]*transform:\s*scaleX\(0\)/);
+  assert.match(css, /\.inspector\.is-closing/);
+  assert.match(css, /\.mobile-backdrop\.is-open/);
+  assert.match(css, /\.mobile-backdrop\.is-closing/);
+  assert.match(css, /\.btn\.is-copy-ok/);
+  assert.match(css, /\.btn\.is-copy-fail/);
+  assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*::view-transition-new\(root\)/);
+
+  // Runtime motion helpers and View Transitions API + fallback + reduced-motion handling
+  assert.match(appJs, /function prefersReducedMotion\(/);
+  assert.match(appJs, /function setCollapsibleOpen\(/);
+  assert.match(appJs, /function transitionTheme\(/);
+  assert.match(appJs, /function applyThemeFallbackTransition\(/);
+  assert.match(appJs, /document\.startViewTransition/);
+  assert.match(appJs, /::view-transition-new\(root\)/);
+  assert.match(appJs, /function setBarFill\(/);
+  assert.match(appJs, /function triggerRowEnter\(/);
+  assert.match(appJs, /function triggerLocaleFade\(/);
+
+  // Zero hardcoded CJK characters in app.js (all UI strings must come from i18n.js)
+  assert.doesNotMatch(appJs, /[\u4e00-\u9fff\u3040-\u30ff]/);
+});
