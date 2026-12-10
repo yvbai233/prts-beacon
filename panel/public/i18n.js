@@ -17,6 +17,7 @@
       brandTitle: "服务器实时遥测终端",
       wsConnecting: "连接中 // SYNC",
       wsOpen: "实时连接 // LIVE",
+      wsPolling: "轮询同步 // POLL",
       wsLocked: "需要令牌 // LOCKED",
       wsOffline: "连接断开 // OFFLINE",
       wsRetry: "重连中 // RETRY",
@@ -169,6 +170,11 @@
 
       pingTimeout: "超时",
       pingChipTitle: "{name} ({target}) · {val} · 丢包 {loss}%",
+      pingRegionCn: "中国",
+      pingRegionHk: "香港",
+      pingRegionJp: "日本",
+      pingRegionUs: "美国",
+      pingRegionEu: "欧洲",
 
       inspectorAria: "节点详细档案",
       inspectorSectionTitle: "节点详细档案",
@@ -228,6 +234,7 @@
       brandTitle: "伺服器即時遙測終端",
       wsConnecting: "連線中 // SYNC",
       wsOpen: "即時連線 // LIVE",
+      wsPolling: "輪詢同步 // POLL",
       wsLocked: "需要權杖 // LOCKED",
       wsOffline: "連線中斷 // OFFLINE",
       wsRetry: "重連中 // RETRY",
@@ -380,6 +387,11 @@
 
       pingTimeout: "逾時",
       pingChipTitle: "{name} ({target}) · {val} · 遺失率 {loss}%",
+      pingRegionCn: "中國",
+      pingRegionHk: "香港",
+      pingRegionJp: "日本",
+      pingRegionUs: "美國",
+      pingRegionEu: "歐洲",
 
       inspectorAria: "節點詳細檔案",
       inspectorSectionTitle: "節點詳細檔案",
@@ -439,6 +451,7 @@
       brandTitle: "Server Telemetry Terminal",
       wsConnecting: "Connecting // SYNC",
       wsOpen: "Live // CONNECTED",
+      wsPolling: "Polling // HTTP",
       wsLocked: "Auth Required // LOCKED",
       wsOffline: "Disconnected // OFFLINE",
       wsRetry: "Reconnecting // RETRY",
@@ -591,6 +604,11 @@
 
       pingTimeout: "Timeout",
       pingChipTitle: "{name} ({target}) · {val} · Loss {loss}%",
+      pingRegionCn: "CN",
+      pingRegionHk: "HK",
+      pingRegionJp: "JP",
+      pingRegionUs: "US",
+      pingRegionEu: "EU",
 
       inspectorAria: "Node details archive",
       inspectorSectionTitle: "Node Details",
@@ -650,6 +668,7 @@
       brandTitle: "サーバーリアルタイム監視端末",
       wsConnecting: "接続中 // SYNC",
       wsOpen: "リアルタイム // LIVE",
+      wsPolling: "ポーリング // POLL",
       wsLocked: "認証が必要 // LOCKED",
       wsOffline: "切断 // OFFLINE",
       wsRetry: "再接続中 // RETRY",
@@ -802,6 +821,11 @@
 
       pingTimeout: "タイムアウト",
       pingChipTitle: "{name} ({target}) · {val} · ロス {loss}%",
+      pingRegionCn: "中国",
+      pingRegionHk: "香港",
+      pingRegionJp: "日本",
+      pingRegionUs: "米国",
+      pingRegionEu: "欧州",
 
       inspectorAria: "ノード詳細アーカイブ",
       inspectorSectionTitle: "ノード詳細",
@@ -1038,6 +1062,22 @@
     );
   }
 
+  const DEFAULT_PING_REGION_KEYS = {
+    中国: "pingRegionCn",
+    香港: "pingRegionHk",
+    日本: "pingRegionJp",
+    美国: "pingRegionUs",
+    欧洲: "pingRegionEu",
+  };
+
+  function localizePingName(rawName) {
+    if (typeof rawName !== "string") return "";
+    const key = Object.prototype.hasOwnProperty.call(DEFAULT_PING_REGION_KEYS, rawName)
+      ? DEFAULT_PING_REGION_KEYS[rawName]
+      : null;
+    return key ? t(key) : rawName;
+  }
+
   function applyDocumentI18n(root) {
     const doc = root || (typeof document !== "undefined" ? document : null);
     if (!doc) return;
@@ -1102,6 +1142,7 @@
     setThemePreference,
     applyTheme,
     syncThemeFromStorage,
+    localizePingName,
     t,
     applyDocumentI18n,
   };

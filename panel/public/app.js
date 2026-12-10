@@ -6,6 +6,9 @@
   const OFFLINE_THRESHOLD_MS = 20000;
   const MAX_HISTORY = 60;
   const HEARTBEAT_MS = 25000;
+  const WS_CONNECT_TIMEOUT_MS = 8000;
+  const HTTP_POLL_INTERVAL_MS = 5000;
+  const WS_BG_RETRY_MS = 60000;
   const PING_COLORS = [
     "var(--ping-0)",
     "var(--ping-1)",
@@ -23,6 +26,13 @@
     return key;
   }
 
+  function localizePingName(name) {
+    if (i18n && typeof i18n.localizePingName === "function") {
+      return i18n.localizePingName(name);
+    }
+    return name;
+  }
+
   const state = {
     nodes: new Map(),
     history: new Map(),
@@ -33,11 +43,18 @@
     search: "",
     viewToken: localStorage.getItem("pulse_view_token") || "",
     ws: null,
+    bgWs: null,
     wsState: "connecting",
     wsLabelKey: "wsConnecting",
+    wsFailCount: 0,
+    httpPollMode: false,
+    pollInFlight: false,
     hasHydrated: false,
     reconnectDelay: 1000,
     reconnectTimer: null,
+    wsConnectTimer: null,
+    pollTimer: null,
+    bgWsTimer: null,
     heartbeatTimer: null,
     needsAuth: false,
     updateStatus: null,
@@ -225,16 +242,17 @@
       .map((p) => {
         const cls = pingLevelClass(p.rtt_ms, p.loss);
         const valText = formatPingMs(p.rtt_ms);
+        const displayName = localizePingName(p.name);
         const lossHtml =
           p.loss > 0 ? `<span class="ping-loss mono">${p.loss.toFixed(0)}%</span>` : "";
         const title = t("pingChipTitle", {
-          name: p.name,
+          name: displayName,
           target: p.target,
           val: valText,
           loss: p.loss.toFixed(1),
         });
         return `<span class="ping-chip" title="${escapeHtml(title)}"><span class="ping-name">${escapeHtml(
-          p.name
+          displayName
         )}</span><span class="ping-val mono ${cls}">${escapeHtml(valText)}${lossHtml}</span></span>`;
       })
       .join("");
@@ -823,6 +841,9 @@
     localStorage.setItem("pulse_view_token", token);
     els.viewTokenInput.value = "";
     showAuthPrompt(false);
+    state.wsFailCount = 0;
+    state.reconnectDelay = 1000;
+    exitHttpPollingMode();
     connectWebSocket();
   });
 
@@ -1312,8 +1333,9 @@
         .map((name, idx) => {
           const latest = latestPingByName.get(name);
           const suffix = latest ? ` ${formatPingMs(latest.rtt_ms)}` : "";
+          const displayName = localizePingName(name);
           return `<span class="legend-item"><i class="swatch swatch-ping-${idx % PING_COLORS.length}"></i>${escapeHtml(
-            name
+            displayName
           )}${escapeHtml(suffix)}</span>`;
         })
         .join("");
@@ -1396,7 +1418,7 @@
     if (Array.isArray(node.pings) && node.pings.length > 0) {
       for (const p of node.pings) {
         specs.push([
-          t("specPingPrefix", { name: p.name }),
+          t("specPingPrefix", { name: localizePingName(p.name) }),
           t("specPingVal", {
             rtt: formatPingMs(p.rtt_ms),
             loss: p.loss.toFixed(1),
@@ -1552,56 +1574,80 @@
     }
   }
 
-  async function connectWebSocket() {
+  function clearWsConnectTimer() {
+    if (state.wsConnectTimer) {
+      clearTimeout(state.wsConnectTimer);
+      state.wsConnectTimer = null;
+    }
+  }
+
+  function closeBgWs() {
+    const bg = state.bgWs;
+    state.bgWs = null;
+    if (bg) {
+      try {
+        bg.close();
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  function exitHttpPollingMode() {
+    state.httpPollMode = false;
+    if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
+    if (state.bgWsTimer) {
+      clearInterval(state.bgWsTimer);
+      state.bgWsTimer = null;
+    }
+    closeBgWs();
+  }
+
+  function openRawWebSocket() {
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${proto}//${window.location.host}/api/ws`;
+    if (state.viewToken) {
+      return new WebSocket(wsUrl, [
+        "pulse-v1",
+        `bearer.${encodeBase64Url(state.viewToken)}`,
+      ]);
+    }
+    return new WebSocket(wsUrl);
+  }
+
+  function attachActiveWsLifecycle(ws, alreadyOpen = false) {
+    state.ws = ws;
+    exitHttpPollingMode();
     if (state.reconnectTimer) {
       clearTimeout(state.reconnectTimer);
       state.reconnectTimer = null;
     }
 
-    const prevWs = state.ws;
-    state.ws = null;
-    if (prevWs) {
-      try {
-        prevWs.close();
-      } catch {
-        // Ignore
-      }
-    }
-    stopHeartbeat();
-    setWsStatus("connecting", "wsConnecting");
-
-    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${proto}//${window.location.host}/api/ws`;
-    const protocols = state.viewToken
-      ? ["pulse-v1", `bearer.${encodeBase64Url(state.viewToken)}`]
-      : ["pulse-v1"];
-
-    let ws;
-    try {
-      ws = new WebSocket(wsUrl, protocols);
-    } catch {
-      setWsStatus("closed", "wsOffline");
-      await fetchSnapshotFallback();
-      scheduleReconnect();
-      return;
-    }
-
-    state.ws = ws;
-
-    ws.addEventListener("open", () => {
+    const onOpen = () => {
       if (state.ws !== ws) return;
+      clearWsConnectTimer();
+      state.wsFailCount = 0;
       state.reconnectDelay = 1000;
       setWsStatus("open", "wsOpen");
       showAuthPrompt(false);
+      stopHeartbeat();
       state.heartbeatTimer = setInterval(() => {
         if (state.ws === ws && ws.readyState === WebSocket.OPEN) {
           ws.send("ping");
         }
       }, HEARTBEAT_MS);
-    });
+    };
+
+    ws.addEventListener("open", onOpen);
 
     ws.addEventListener("message", (event) => {
       if (state.ws !== ws) return;
+      if (state.wsState !== "open" || state.wsLabelKey !== "wsOpen") {
+        onOpen();
+      }
       try {
         const msg = JSON.parse(event.data);
         if (msg.type === "snapshot") {
@@ -1622,17 +1668,164 @@
     ws.addEventListener("close", async () => {
       if (state.ws !== ws) return;
       state.ws = null;
+      clearWsConnectTimer();
       stopHeartbeat();
-      setWsStatus("closed", "wsRetry");
+      state.wsFailCount++;
+
       const ok = await fetchSnapshotFallback();
-      if (ok || !state.needsAuth) {
-        scheduleReconnect();
+      if (state.ws || state.needsAuth) {
+        return;
       }
+      if (ok && state.wsFailCount >= 2) {
+        enterHttpPollingMode();
+        return;
+      }
+      setWsStatus("closed", "wsRetry");
+      scheduleReconnect();
     });
 
     ws.addEventListener("error", () => {
       // Handled by close listener
     });
+
+    if (alreadyOpen) {
+      onOpen();
+    }
+  }
+
+  function probeBackgroundWebSocket() {
+    if (!state.httpPollMode || state.ws || state.bgWs || state.needsAuth) return;
+    let probe;
+    try {
+      probe = openRawWebSocket();
+    } catch {
+      return;
+    }
+    state.bgWs = probe;
+    const probeTimer = setTimeout(() => {
+      if (state.bgWs === probe && probe.readyState === WebSocket.CONNECTING) {
+        state.bgWs = null;
+        try {
+          probe.close();
+        } catch {
+          // Ignore
+        }
+      }
+    }, WS_CONNECT_TIMEOUT_MS);
+
+    probe.addEventListener("open", () => {
+      clearTimeout(probeTimer);
+      if (state.bgWs !== probe) {
+        try {
+          probe.close();
+        } catch {
+          // Ignore
+        }
+        return;
+      }
+      state.bgWs = null;
+      attachActiveWsLifecycle(probe, true);
+    });
+
+    probe.addEventListener("close", () => {
+      clearTimeout(probeTimer);
+      if (state.bgWs === probe) {
+        state.bgWs = null;
+      }
+    });
+
+    probe.addEventListener("error", () => {
+      clearTimeout(probeTimer);
+      if (state.bgWs === probe) {
+        state.bgWs = null;
+      }
+    });
+  }
+
+  function enterHttpPollingMode() {
+    if (state.httpPollMode) {
+      setWsStatus("open", "wsPolling");
+      return;
+    }
+    if (state.reconnectTimer) {
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+    }
+    state.httpPollMode = true;
+    setWsStatus("open", "wsPolling");
+
+    state.pollTimer = setInterval(async () => {
+      if (!state.httpPollMode || state.ws || state.pollInFlight) return;
+      state.pollInFlight = true;
+      try {
+        const ok = await fetchSnapshotFallback();
+        if (state.needsAuth) {
+          exitHttpPollingMode();
+          return;
+        }
+        if (ok) {
+          if (state.httpPollMode && !state.ws) {
+            setWsStatus("open", "wsPolling");
+          }
+        } else if (state.httpPollMode && !state.ws) {
+          setWsStatus("closed", "wsRetry");
+        }
+      } finally {
+        state.pollInFlight = false;
+      }
+    }, HTTP_POLL_INTERVAL_MS);
+
+    state.bgWsTimer = setInterval(() => {
+      probeBackgroundWebSocket();
+    }, WS_BG_RETRY_MS);
+  }
+
+  async function connectWebSocket() {
+    if (state.reconnectTimer) {
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+    }
+
+    const prevWs = state.ws;
+    state.ws = null;
+    if (prevWs) {
+      try {
+        prevWs.close();
+      } catch {
+        // Ignore
+      }
+    }
+    clearWsConnectTimer();
+    stopHeartbeat();
+    setWsStatus("connecting", "wsConnecting");
+
+    let ws;
+    try {
+      ws = openRawWebSocket();
+    } catch {
+      state.wsFailCount++;
+      const ok = await fetchSnapshotFallback();
+      if (state.ws || state.needsAuth) return;
+      if (ok && state.wsFailCount >= 2) {
+        enterHttpPollingMode();
+        return;
+      }
+      setWsStatus("closed", "wsOffline");
+      scheduleReconnect();
+      return;
+    }
+
+    attachActiveWsLifecycle(ws, false);
+
+    state.wsConnectTimer = setTimeout(() => {
+      if (state.ws === ws && ws.readyState === WebSocket.CONNECTING) {
+        try {
+          ws.close();
+        } catch {
+          // Ignore
+        }
+      }
+    }, WS_CONNECT_TIMEOUT_MS);
   }
 
   function refreshLocalizedUi() {
@@ -1730,6 +1923,17 @@
         i18n.syncLocaleFromStorage();
       }
       refreshLocalizedUi();
+    }
+  });
+
+  window.addEventListener("online", () => {
+    if (!state.ws && !state.needsAuth) {
+      state.reconnectDelay = 1000;
+      if (state.httpPollMode) {
+        probeBackgroundWebSocket();
+      } else {
+        connectWebSocket();
+      }
     }
   });
 

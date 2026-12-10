@@ -698,6 +698,23 @@ test("i18n local preferences support system default, manual overrides, and local
   restrictedSandbox.PRTS_I18N.applyTheme();
   assert.equal(restrictedSandbox.PRTS_I18N.getThemePreference(), "daylight");
   assert.equal(restrictedSandbox.PRTS_I18N.getResolvedTheme(), "daylight");
+
+  // Default 5 ping regions localize across all 4 locales while custom labels stay untouched
+  const pingExpectations = [
+    ["zh-CN", ["中国", "香港", "日本", "美国", "欧洲"]],
+    ["zh-TW", ["中國", "香港", "日本", "美國", "歐洲"]],
+    ["en", ["CN", "HK", "JP", "US", "EU"]],
+    ["ja", ["中国", "香港", "日本", "米国", "欧州"]],
+  ];
+  for (const [loc, expectedLabels] of pingExpectations) {
+    lightEnv.i18n.setLocalePreference(loc);
+    const actual = ["中国", "香港", "日本", "美国", "欧洲"].map((raw) =>
+      lightEnv.i18n.localizePingName(raw)
+    );
+    assert.deepEqual(actual, expectedLabels, `localizePingName for ${loc}`);
+    assert.equal(lightEnv.i18n.localizePingName("Cloudflare"), "Cloudflare");
+    assert.equal(lightEnv.i18n.localizePingName("电信"), "电信");
+  }
 });
 
 test("i18n dictionaries have full 4-locale parity and exact HTML/JS key coverage", () => {
@@ -726,7 +743,14 @@ test("i18n dictionaries have full 4-locale parity and exact HTML/JS key coverage
 
   const html = fs.readFileSync(path.join(PANEL_ROOT, "public", "index.html"), "utf8");
   const appJs = fs.readFileSync(path.join(PANEL_ROOT, "public", "app.js"), "utf8");
-  const usedKeys = new Set(["pageTitle"]);
+  const usedKeys = new Set([
+    "pageTitle",
+    "pingRegionCn",
+    "pingRegionHk",
+    "pingRegionJp",
+    "pingRegionUs",
+    "pingRegionEu",
+  ]);
 
   for (const match of html.matchAll(/data-i18n(?:-[a-z-]+)?="([^"]+)"/g)) {
     const key = match[1];

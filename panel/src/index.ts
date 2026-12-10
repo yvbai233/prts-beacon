@@ -521,7 +521,7 @@ export default {
 
     if (request.method === "GET" && path === "/api/ws") {
       const origin = request.headers.get("Origin");
-      if (origin && origin !== url.origin) {
+      if (origin && origin.toLowerCase() !== url.origin.toLowerCase()) {
         return withApiSecurityHeaders(
           Response.json(
             { error: "Cross-origin WebSocket forbidden" },
