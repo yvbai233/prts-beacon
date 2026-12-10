@@ -303,6 +303,7 @@ impl PingRunner {
 
 pub struct PingMonitor {
     latest: Option<Arc<Mutex<Vec<PingMetric>>>>,
+    handle: Option<thread::JoinHandle<()>>,
 }
 
 impl PingMonitor {
@@ -311,9 +312,15 @@ impl PingMonitor {
         mut runner: PingRunner,
         interval_secs: u64,
         running: &'static AtomicBool,
-      ) -> (Self, Vec<PingMetric>) {
+    ) -> (Self, Vec<PingMetric>) {
         if runner.is_empty() {
-            return (Self { latest: None }, Vec::new());
+            return (
+                Self {
+                    latest: None,
+                    handle: None,
+                },
+                Vec::new(),
+            );
         }
 
         let initial = runner.probe_once();
@@ -321,7 +328,7 @@ impl PingMonitor {
         let shared = Arc::clone(&latest);
         let cadence = Duration::from_secs(interval_secs.max(5));
 
-        if let Err(err) = thread::Builder::new()
+        let handle = match thread::Builder::new()
             .name("ping".to_string())
             .stack_size(512 * 1024)
             .spawn(move || {
@@ -343,14 +350,18 @@ impl PingMonitor {
                         *guard = sample;
                     }
                 }
-            })
-        {
-            eprintln!("pulse-probe: warning: failed to spawn ping worker ({err})");
-        }
+            }) {
+            Ok(h) => Some(h),
+            Err(err) => {
+                eprintln!("pulse-probe: warning: failed to spawn ping worker ({err})");
+                None
+            }
+        };
 
         (
             Self {
                 latest: Some(latest),
+                handle,
             },
             initial,
         )
@@ -360,6 +371,20 @@ impl PingMonitor {
         match &self.latest {
             Some(lock) => lock.lock().map(|g| g.clone()).unwrap_or_default(),
             None => Vec::new(),
+        }
+    }
+
+    /// Wait up to `max_wait` for the background ping worker to exit after `RUNNING` is cleared.
+    pub fn join_timeout(&mut self, max_wait: Duration) {
+        let Some(handle) = self.handle.take() else {
+            return;
+        };
+        let deadline = Instant::now() + max_wait;
+        while !handle.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(25));
+        }
+        if handle.is_finished() {
+            let _ = handle.join();
         }
     }
 }

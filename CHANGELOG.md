@@ -2,6 +2,26 @@
 
 本项目遵循 [语义化版本规范 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [v2.1.1] - 2026-12-10
+
+根治探针在长连接静默丢包场景下的主上报线程永久假死问题，修复国内加速镜像版本检查频发 `403` 限流、加固 `execv` 热重启与 systemd 内存限制，并清理面板冗余的固定轮询间隔角标。
+
+### 探针端稳定性与自更新加固 (`probe/`)
+- **根治 `ureq` Keep-Alive 连接池超时丢失导致的永久假死 (`probe/src/main.rs` & `updater.rs`)**：
+  - 为主上报 `ureq::Agent` 增加全局 `.timeout(15s)`，确保复用池化 Keep-Alive 连接时 `DeadlineStream` 在读取响应头前始终重设 `SO_RCVTIMEO` / `SO_SNDTIMEO`，并在连续 2 次传输失败时重建 `Agent` 清空异常连接池；
+  - 为自更新模块全部 5 个 `ureq::Agent` 统一补充全局 `.timeout(...)` 并禁用连接池复用（`.max_idle_connections(0)`），彻底杜绝自更新请求卡死。
+- **新增进程内主循环卡死看门狗 (`probe/src/main.rs`)**：新增独立轻量 `watchdog` 线程持续监测主上报循环单调进度，若因 DNS 解析阻塞或其他极端网络/内核异常导致主循环超过 120 秒无推进，自动打印致命日志并以状态码 `1` 退出交由 systemd/容器服务管理器立即拉起。
+- **修复国内镜像版本检查频发 `403` 限流 (`probe/src/updater.rs`)**：为镜像源优先接入无 API 速率限制的 `/releases.atom` Atom Feed 解析（仅扫描 `<entry>` 元数据并按严格 SemVer 取最高稳定版），`gh-proxy.com` / `edgeone.gh-proxy.org` / `gh-proxy.org` 无需再回退至共享 IP 易触发 403 的 `api.github.com`，并保留 302 与 API 多级兜底。
+- **加固热重启与安装校验 (`probe/src/main.rs`, `ping.rs`, `updater.rs`, `install.sh`)**：
+  - `execv` 热重启前限时等待 `PingMonitor` 与 `updater` 后台线程优雅退出并刷新输出缓冲；若 `execv` 瞬时失败则退避重试一次，仍失败时以退出码 `1` 退出（不再以 `0` 静默终止）；
+  - 下载阶段新增 ELF64 小端与架构 `e_machine`（`x86_64` / `aarch64`）校验，`--version` 冒烟测试升级为严格比对 `pulse-probe <目标版本>`；
+  - systemd 服务单元 `MemoryMax=32M` 放宽为 `MemoryHigh=48M` + `MemoryMax=64M`，避免 Debian 13 cgroup v2 下 5 路并发 `iputils-ping` 叠加 TLS 自更新触发 OOM。
+
+### 面板端细节清理 (`panel/public/index.html`)
+- 移除节点状态总览标题栏右上角写死的 `POLL_INTERVAL: 5S` 角标（避免与用户自定义探针上报间隔不一致）。
+
+---
+
 ## [v2.1.0] - 2026-12-10
 
 为 PRTS Beacon 网页监控面板全面引入现代丝滑的原生手感过渡动画体系（250–350ms 轻弹性缓动，贴近 iOS / macOS 交互质感），完整兼容桌面端与移动端、PRTS 暗夜与精密白昼双主题及 `prefers-reduced-motion: reduce` 无障碍降级；同步修复移动端顶部汇总栏大数值被省略截断的问题。

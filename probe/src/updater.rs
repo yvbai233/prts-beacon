@@ -18,6 +18,7 @@ pub const DEFAULT_CN_PROXIES: &[&str] = &[
 ];
 
 const MAX_GEO_BYTES: usize = 4096;
+const MAX_ATOM_BYTES: usize = 128 * 1024;
 const MAX_RELEASE_JSON_BYTES: usize = 128 * 1024;
 const MAX_CHECKSUMS_BYTES: usize = 64 * 1024;
 const MAX_BINARY_BYTES: usize = 16 * 1024 * 1024;
@@ -332,6 +333,36 @@ pub fn parse_ipip_is_mainland_cn(body: &str) -> Option<bool> {
     }
 }
 
+pub fn extract_tag_from_releases_atom(xml: &str, repo: &str) -> Option<String> {
+    let needle = format!("/{}/releases/tag/", repo.trim().to_ascii_lowercase());
+    let mut best: Option<((u64, u64, u64), String)> = None;
+
+    for entry in xml.split("<entry").skip(1) {
+        let entry_body = entry.split("</entry>").next().unwrap_or(entry);
+        // Only inspect entry metadata before <content> so release-note links cannot spoof tags.
+        let header_part = entry_body.split("<content").next().unwrap_or(entry_body);
+        let lower = header_part.to_ascii_lowercase();
+
+        let mut search_from = 0usize;
+        while let Some(rel_idx) = lower[search_from..].find(&needle) {
+            let tag_start = search_from + rel_idx + needle.len();
+            let rest = &header_part[tag_start..];
+            let tag_end = rest
+                .find(['"', '\'', '<', '>', '/', '?', '#', '&', ' ', '\t', '\r', '\n'])
+                .unwrap_or(rest.len());
+            let candidate = rest[..tag_end].trim();
+            if let Some(ver) = parse_semver(candidate) {
+                if best.as_ref().map_or(true, |(best_ver, _)| ver > *best_ver) {
+                    best = Some((ver, candidate.to_string()));
+                }
+            }
+            search_from = tag_start + tag_end;
+        }
+    }
+
+    best.map(|(_, tag)| tag)
+}
+
 pub fn extract_tag_from_release_json(body: &str) -> Option<String> {
     let key = "\"tag_name\"";
     let mut rest = body;
@@ -462,6 +493,14 @@ fn asset_for_arch() -> Option<&'static str> {
     }
 }
 
+fn expected_elf_machine() -> Option<u16> {
+    match std::env::consts::ARCH {
+        "x86_64" => Some(62),   // EM_X86_64
+        "aarch64" => Some(183), // EM_AARCH64
+        _ => None,
+    }
+}
+
 fn resolve_current_exe() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate current executable: {e}"))?;
     let bytes = exe.as_os_str().as_bytes();
@@ -500,7 +539,7 @@ impl Drop for TempFileGuard {
     }
 }
 
-fn smoke_test_binary(path: &Path) -> Result<(), String> {
+fn smoke_test_binary(path: &Path, expected_version: &str) -> Result<(), String> {
     let mut child = Command::new(path)
         .arg("--version")
         .stdin(Stdio::null())
@@ -537,8 +576,12 @@ fn smoke_test_binary(path: &Path) -> Result<(), String> {
     if let Some(mut stdout) = child.stdout.take() {
         let _ = stdout.take(256).read_to_string(&mut out);
     }
-    if !out.starts_with("pulse-probe ") {
-        return Err(format!("unexpected --version output: {}", out.trim()));
+    let trimmed = out.trim();
+    let expected = format!("pulse-probe {expected_version}");
+    if trimmed != expected {
+        return Err(format!(
+            "unexpected --version output: got '{trimmed}', expected '{expected}'"
+        ));
     }
     Ok(())
 }
@@ -560,6 +603,8 @@ fn detect_is_china_mainland(ua: &str) -> Option<bool> {
     let geo_agent = ureq::AgentBuilder::new()
         .user_agent(ua)
         .redirects(3)
+        .max_idle_connections(0)
+        .timeout(Duration::from_secs(8))
         .timeout_connect(Duration::from_secs(3))
         .timeout_read(Duration::from_secs(4))
         .build();
@@ -600,17 +645,13 @@ fn detect_is_china_mainland(ua: &str) -> Option<bool> {
     None
 }
 
-fn resolve_latest_tag_from_source(
+fn try_resolve_via_redirect(
     no_redir: &ureq::Agent,
-    api_agent: &ureq::Agent,
     repo: &str,
     proxy: Option<&str>,
 ) -> Result<String, String> {
-    let latest_url = format_github_url(
-        proxy,
-        &format!("https://github.com/{repo}/releases/latest"),
-    );
-    let redirect_err = match no_redir.get(&latest_url).call() {
+    let latest_url = format_github_url(proxy, &format!("https://github.com/{repo}/releases/latest"));
+    match no_redir.get(&latest_url).call() {
         Ok(resp) | Err(ureq::Error::Status(_, resp)) => {
             let status = resp.status();
             if matches!(status, 301 | 302 | 303 | 307 | 308) {
@@ -619,22 +660,51 @@ fn resolve_latest_tag_from_source(
                         if parse_semver(tag.trim_start_matches(['v', 'V'])).is_some() {
                             return Ok(tag);
                         }
-                        format!("ignoring non-semver release tag '{tag}'")
+                        Err(format!("ignoring non-semver release tag '{tag}'"))
                     } else {
-                        format!("cannot extract release tag from Location '{loc}'")
+                        Err(format!("cannot extract release tag from Location '{loc}'"))
                     }
                 } else {
-                    "missing Location header on releases/latest redirect".to_string()
+                    Err("missing Location header on releases/latest redirect".to_string())
                 }
             } else {
-                format!("unexpected status {status} from {latest_url}")
+                Err(format!("unexpected status {status} from {latest_url}"))
             }
         }
-        Err(e) => format!("request error on {latest_url}: {e}"),
-    };
+        Err(e) => Err(format!("request error on {latest_url}: {e}")),
+    }
+}
 
-    // Fallback for proxies that do not forward /releases/latest 302 redirects
-    // (e.g. gh-proxy.com / gh-proxy.org / wget.la) but do proxy api.github.com.
+fn try_resolve_via_atom(
+    api_agent: &ureq::Agent,
+    repo: &str,
+    proxy: Option<&str>,
+) -> Result<String, String> {
+    let atom_url = format_github_url(proxy, &format!("https://github.com/{repo}/releases.atom"));
+    let atom_resp = api_agent
+        .get(&atom_url)
+        .set("Accept", "application/atom+xml, application/xml, text/xml")
+        .call()
+        .map_err(|e| format!("atom feed error: {e}"))?;
+    let mut buf = Vec::with_capacity(8192);
+    atom_resp
+        .into_reader()
+        .take(MAX_ATOM_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("atom feed read failed: {e}"))?;
+    if buf.len() > MAX_ATOM_BYTES {
+        return Err("atom feed exceeds size limit".to_string());
+    }
+    let xml = String::from_utf8_lossy(&buf);
+    extract_tag_from_releases_atom(&xml, repo)
+        .ok_or_else(|| "atom feed returned no valid semver release tag".to_string())
+}
+
+fn try_resolve_via_api(
+    api_agent: &ureq::Agent,
+    repo: &str,
+    proxy: Option<&str>,
+) -> Result<String, String> {
     let api_url = format_github_url(
         proxy,
         &format!("https://api.github.com/repos/{repo}/releases/latest"),
@@ -643,25 +713,61 @@ fn resolve_latest_tag_from_source(
         .get(&api_url)
         .set("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|e| format!("{redirect_err}; API fallback failed: {e}"))?;
+        .map_err(|e| format!("API error: {e}"))?;
     let mut buf = Vec::with_capacity(4096);
     api_resp
         .into_reader()
         .take(MAX_RELEASE_JSON_BYTES as u64 + 1)
         .read_to_end(&mut buf)
-        .map_err(|e| format!("{redirect_err}; API read failed: {e}"))?;
+        .map_err(|e| format!("API read failed: {e}"))?;
     if buf.len() > MAX_RELEASE_JSON_BYTES {
-        return Err(format!("{redirect_err}; API response exceeds size limit"));
+        return Err("API response exceeds size limit".to_string());
     }
     let json_text = String::from_utf8_lossy(&buf);
     extract_tag_from_release_json(&json_text)
-        .ok_or_else(|| format!("{redirect_err}; API fallback returned no valid semver tag_name"))
+        .ok_or_else(|| "API returned no valid semver tag_name".to_string())
+}
+
+fn resolve_latest_tag_from_source(
+    no_redir: &ureq::Agent,
+    api_agent: &ureq::Agent,
+    repo: &str,
+    proxy: Option<&str>,
+) -> Result<String, String> {
+    // Public GitHub mirrors commonly serve their own homepage on /releases/latest and hit
+    // GitHub's 60 req/hr shared-IP 403 limit on api.github.com, whereas /releases.atom is
+    // unthrottled and proxied cleanly by gh-proxy.com / edgeone.gh-proxy.org / gh-proxy.org.
+    if proxy.is_some() {
+        let atom_err = match try_resolve_via_atom(api_agent, repo, proxy) {
+            Ok(tag) => return Ok(tag),
+            Err(e) => e,
+        };
+        let redir_err = match try_resolve_via_redirect(no_redir, repo, proxy) {
+            Ok(tag) => return Ok(tag),
+            Err(e) => e,
+        };
+        try_resolve_via_api(api_agent, repo, proxy)
+            .map_err(|api_err| format!("{atom_err}; {redir_err}; {api_err}"))
+    } else {
+        let redir_err = match try_resolve_via_redirect(no_redir, repo, proxy) {
+            Ok(tag) => return Ok(tag),
+            Err(e) => e,
+        };
+        let atom_err = match try_resolve_via_atom(api_agent, repo, proxy) {
+            Ok(tag) => return Ok(tag),
+            Err(e) => e,
+        };
+        try_resolve_via_api(api_agent, repo, proxy)
+            .map_err(|api_err| format!("{redir_err}; {atom_err}; {api_err}"))
+    }
 }
 
 fn download_and_verify_from_source(
+    sums_agent: &ureq::Agent,
     dl_agent: &ureq::Agent,
     repo: &str,
     tag: &str,
+    expected_version: &str,
     asset: &str,
     proxy: Option<&str>,
     tmp_path: &Path,
@@ -672,7 +778,7 @@ fn download_and_verify_from_source(
         proxy,
         &format!("https://github.com/{repo}/releases/download/{tag}/SHA256SUMS.txt"),
     );
-    let sums_resp = dl_agent
+    let sums_resp = sums_agent
         .get(&sums_url)
         .call()
         .map_err(|e| format!("failed to fetch SHA256SUMS.txt: {e}"))?;
@@ -705,7 +811,7 @@ fn download_and_verify_from_source(
         let mut hasher = Sha256::new();
         let mut chunk = [0u8; 16384];
         let mut total_bytes: usize = 0;
-        let mut magic = [0u8; 4];
+        let mut elf_hdr = [0u8; 20];
 
         loop {
             let n = reader
@@ -718,8 +824,9 @@ fn download_and_verify_from_source(
                 return Err("downloaded binary exceeds 16 MiB safety limit".to_string());
             }
             for (i, &b) in chunk[..n].iter().enumerate() {
-                if total_bytes + i < 4 {
-                    magic[total_bytes + i] = b;
+                let pos = total_bytes + i;
+                if pos < elf_hdr.len() {
+                    elf_hdr[pos] = b;
                 }
             }
             total_bytes += n;
@@ -728,8 +835,19 @@ fn download_and_verify_from_source(
                 .map_err(|e| format!("failed writing temp binary: {e}"))?;
         }
 
-        if total_bytes < 4 || magic != [0x7f, b'E', b'L', b'F'] {
+        if total_bytes < elf_hdr.len() || elf_hdr[0..4] != [0x7f, b'E', b'L', b'F'] {
             return Err("downloaded file is not a valid Linux ELF binary".to_string());
+        }
+        if elf_hdr[4] != 2 || elf_hdr[5] != 1 {
+            return Err("downloaded ELF binary is not 64-bit little-endian".to_string());
+        }
+        if let Some(want_machine) = expected_elf_machine() {
+            let got_machine = u16::from_le_bytes([elf_hdr[18], elf_hdr[19]]);
+            if got_machine != want_machine {
+                return Err(format!(
+                    "downloaded ELF architecture mismatch (expected e_machine={want_machine}, got {got_machine})"
+                ));
+            }
         }
         file.sync_all()
             .map_err(|e| format!("failed syncing temp binary: {e}"))?;
@@ -745,7 +863,7 @@ fn download_and_verify_from_source(
     fs::set_permissions(tmp_path, Permissions::from_mode(0o755))
         .map_err(|e| format!("chmod failed: {e}"))?;
 
-    smoke_test_binary(tmp_path)?;
+    smoke_test_binary(tmp_path, expected_version)?;
     Ok(())
 }
 
@@ -789,13 +907,17 @@ pub fn check_and_install(
     let no_redir = ureq::AgentBuilder::new()
         .user_agent(ua)
         .redirects(0)
+        .max_idle_connections(0)
+        .timeout(Duration::from_secs(12))
         .timeout_connect(Duration::from_secs(5))
-        .timeout_read(Duration::from_secs(10))
+        .timeout_read(Duration::from_secs(8))
         .build();
 
     let api_agent = ureq::AgentBuilder::new()
         .user_agent(ua)
         .redirects(3)
+        .max_idle_connections(0)
+        .timeout(Duration::from_secs(15))
         .timeout_connect(Duration::from_secs(5))
         .timeout_read(Duration::from_secs(10))
         .build();
@@ -837,9 +959,20 @@ pub fn check_and_install(
         .parent()
         .ok_or_else(|| "cannot resolve executable parent directory".to_string())?;
 
+    let sums_agent = ureq::AgentBuilder::new()
+        .user_agent(ua)
+        .redirects(5)
+        .max_idle_connections(0)
+        .timeout(Duration::from_secs(15))
+        .timeout_connect(Duration::from_secs(8))
+        .timeout_read(Duration::from_secs(10))
+        .build();
+
     let dl_agent = ureq::AgentBuilder::new()
         .user_agent(ua)
         .redirects(5)
+        .max_idle_connections(0)
+        .timeout(Duration::from_secs(90))
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(30))
         .build();
@@ -853,7 +986,16 @@ pub fn check_and_install(
     for offset in 0..sources.len() {
         let idx = (preferred_idx + offset) % sources.len();
         let src = sources[idx].as_deref();
-        match download_and_verify_from_source(&dl_agent, clean_repo, &tag, asset, src, &tmp_path) {
+        match download_and_verify_from_source(
+            &sums_agent,
+            &dl_agent,
+            clean_repo,
+            &tag,
+            remote_ver,
+            asset,
+            src,
+            &tmp_path,
+        ) {
             Ok(()) => {
                 if let Some(proxy) = src {
                     eprintln!("pulse-probe: verified v{remote_ver} binary via {proxy}");
@@ -1139,6 +1281,31 @@ mod tests {
         assert_eq!(
             extract_tag_from_release_json("{\"note\":\"mentions \\\"tag_name\\\"\",\"tag_name\":\"v2.0.1\"}"),
             Some("v2.0.1".to_string())
+        );
+
+        let atom = concat!(
+            "<feed><entry>",
+            "<link rel=\"alternate\" type=\"text/html\" href=\"https://github.com/yvbai233/prts-beacon/releases/tag/v2.2.0-rc1\"/>",
+            "<content type=\"html\">&lt;a href=\"https://github.com/yvbai233/prts-beacon/releases/tag/v9.9.9\"&gt;</content>",
+            "</entry><entry>",
+            "<link rel=\"alternate\" type=\"text/html\" href=\"https://github.com/yvbai233/prts-beacon/releases/tag/v2.0.0\"/>",
+            "<content type=\"html\">older</content>",
+            "</entry><entry>",
+            "<link rel=\"alternate\" type=\"text/html\" href=\"https://github.com/yvbai233/prts-beacon/releases/tag/v2.1.0\"/>",
+            "<content type=\"html\">latest stable</content>",
+            "</entry></feed>"
+        );
+        assert_eq!(
+            extract_tag_from_releases_atom(atom, "yvbai233/prts-beacon"),
+            Some("v2.1.0".to_string())
+        );
+        assert_eq!(
+            extract_tag_from_releases_atom(atom, "other/repo"),
+            None
+        );
+        assert_eq!(
+            extract_tag_from_releases_atom("<feed></feed>", "yvbai233/prts-beacon"),
+            None
         );
     }
 }

@@ -792,6 +792,7 @@ test("panel uses local theme/language preferences with follow-system default and
   assert.match(html, /id="lang-select"/);
   assert.match(html, /<option value="system"/);
   assert.doesNotMatch(html, /theme-banner/);
+  assert.doesNotMatch(html, /POLL_INTERVAL/);
 
   assert.match(css, /:root\[data-theme="daylight"\]/);
   assert.match(css, /\.theme-switch/);

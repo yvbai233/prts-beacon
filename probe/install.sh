@@ -821,7 +821,8 @@ EnvironmentFile=/etc/pulse-probe.env
 ExecStart=${BIN_DEST}
 Restart=always
 RestartSec=3
-MemoryMax=32M
+MemoryHigh=48M
+MemoryMax=64M
 
 [Install]
 WantedBy=multi-user.target

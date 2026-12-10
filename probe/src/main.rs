@@ -5,10 +5,10 @@ mod updater;
 
 use std::env;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use metrics::Collector;
 
 static RUNNING: AtomicBool = AtomicBool::new(true);
+const WATCHDOG_STALL_SECS: u64 = 120;
 
 extern "C" fn handle_signal(_sig: libc::c_int) {
     RUNNING.store(false, Ordering::SeqCst);
@@ -34,6 +35,10 @@ fn install_signal_handlers() {
     }
 }
 
+fn touch_progress(epoch: Instant, last_progress: &AtomicU64) {
+    last_progress.store(epoch.elapsed().as_secs(), Ordering::Release);
+}
+
 fn sleep_interruptible(duration: Duration) {
     let start = Instant::now();
     let step = Duration::from_millis(200);
@@ -44,6 +49,65 @@ fn sleep_interruptible(duration: Duration) {
         }
         let rem = duration - elapsed;
         thread::sleep(rem.min(step));
+    }
+}
+
+fn sleep_interruptible_with_heartbeat(
+    duration: Duration,
+    epoch: Instant,
+    last_progress: &AtomicU64,
+) {
+    let start = Instant::now();
+    let step = Duration::from_millis(200);
+    while RUNNING.load(Ordering::Acquire) {
+        touch_progress(epoch, last_progress);
+        let elapsed = start.elapsed();
+        if elapsed >= duration {
+            break;
+        }
+        let rem = duration - elapsed;
+        thread::sleep(rem.min(step));
+    }
+    touch_progress(epoch, last_progress);
+}
+
+fn build_ingest_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .user_agent(concat!("pulse-probe/", env!("CARGO_PKG_VERSION")))
+        // Global timeout is required in ureq 2.x so pooled keep-alive sockets always
+        // re-arm SO_RCVTIMEO/SO_SNDTIMEO before reading response headers.
+        .timeout(Duration::from_secs(15))
+        .timeout_connect(Duration::from_secs(5))
+        .timeout_read(Duration::from_secs(10))
+        .timeout_write(Duration::from_secs(10))
+        .build()
+}
+
+fn spawn_watchdog_thread(epoch: Instant, last_progress: Arc<AtomicU64>) {
+    if let Err(err) = thread::Builder::new()
+        .name("watchdog".to_string())
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            let step = Duration::from_secs(5);
+            while RUNNING.load(Ordering::Acquire) {
+                thread::sleep(step);
+                if !RUNNING.load(Ordering::Acquire) {
+                    break;
+                }
+                let now_s = epoch.elapsed().as_secs();
+                let last_s = last_progress.load(Ordering::Acquire);
+                let stalled = now_s.saturating_sub(last_s);
+                if stalled >= WATCHDOG_STALL_SECS {
+                    eprintln!(
+                        "pulse-probe: fatal: main reporting loop stalled for {stalled}s, exiting for supervisor restart"
+                    );
+                    let _ = std::io::stderr().flush();
+                    process::exit(1);
+                }
+            }
+        })
+    {
+        eprintln!("pulse-probe: warning: failed to spawn watchdog worker ({err})");
     }
 }
 
@@ -318,7 +382,7 @@ fn spawn_updater_thread(
     interval_secs: u64,
     force_check: Arc<AtomicBool>,
     restart_exe: Arc<Mutex<Option<PathBuf>>>,
-) {
+) -> Option<thread::JoinHandle<()>> {
     let jitter = node_id
         .bytes()
         .fold(0u64, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u64))
@@ -326,7 +390,7 @@ fn spawn_updater_thread(
     let initial_delay = Duration::from_secs(60 + jitter);
     let cadence = Duration::from_secs(interval_secs);
 
-    if let Err(err) = thread::Builder::new()
+    match thread::Builder::new()
         .name("updater".to_string())
         .stack_size(512 * 1024)
         .spawn(move || {
@@ -382,7 +446,11 @@ fn spawn_updater_thread(
             }
         })
     {
-        eprintln!("pulse-probe: warning: failed to spawn updater worker ({err})");
+        Ok(handle) => Some(handle),
+        Err(err) => {
+            eprintln!("pulse-probe: warning: failed to spawn updater worker ({err})");
+            None
+        }
     }
 }
 
@@ -553,18 +621,13 @@ fn main() {
     let ping_runner = ping::PingRunner::new(&ping_spec, ping_timeout_ms);
     let ping_summary = ping_runner.summary();
 
-    let agent = ureq::AgentBuilder::new()
-        .user_agent(concat!("pulse-probe/", env!("CARGO_PKG_VERSION")))
-        .timeout_connect(Duration::from_secs(5))
-        .timeout_read(Duration::from_secs(10))
-        .timeout_write(Duration::from_secs(10))
-        .build();
+    let mut agent = build_ingest_agent();
 
     let force_update_check = Arc::new(AtomicBool::new(false));
     let restart_exe: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
     let updater_enabled = auto_update && !cli.once;
 
-    if updater_enabled {
+    let mut updater_handle = if updater_enabled {
         spawn_updater_thread(
             update_repo.clone(),
             update_proxy_policy.clone(),
@@ -572,8 +635,10 @@ fn main() {
             update_interval_secs,
             Arc::clone(&force_update_check),
             Arc::clone(&restart_exe),
-        );
-    }
+        )
+    } else {
+        None
+    };
 
     eprintln!(
         "pulse-probe started: version={} id={node_id} name={node_name} group={node_group} interval={interval_secs}s auto_update={updater_enabled} ping={ping_summary} target={ingest_url}",
@@ -582,7 +647,7 @@ fn main() {
 
     collector.warmup();
     let warmup_start = Instant::now();
-    let (ping_monitor, once_pings) = if cli.once {
+    let (mut ping_monitor, once_pings) = if cli.once {
         let mut runner = ping_runner;
         (None, runner.probe_once())
     } else {
@@ -594,17 +659,49 @@ fn main() {
         sleep_interruptible(remaining);
     }
 
+    let loop_epoch = Instant::now();
+    let last_progress = Arc::new(AtomicU64::new(0));
+    if !cli.once {
+        spawn_watchdog_thread(loop_epoch, Arc::clone(&last_progress));
+    }
+
     let mut payload_buf = String::with_capacity(1024);
     let mut backoff_secs = 0u64;
+    let mut consecutive_transport_errors = 0u32;
     let mut seen_update_epoch: Option<u64> = None;
     let base_interval = Duration::from_secs(interval_secs);
 
     while RUNNING.load(Ordering::Acquire) {
+        touch_progress(loop_epoch, &last_progress);
+
         if let Some(exe_path) = restart_exe.lock().ok().and_then(|mut g| g.take()) {
             eprintln!("pulse-probe: execv restarting into updated binary...");
             RUNNING.store(false, Ordering::SeqCst);
+            if let Some(ref mut monitor) = ping_monitor {
+                monitor.join_timeout(Duration::from_secs(3));
+            }
+            if let Some(handle) = updater_handle.take() {
+                let deadline = Instant::now() + Duration::from_secs(1);
+                while !handle.is_finished() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                if handle.is_finished() {
+                    let _ = handle.join();
+                }
+            }
+            let _ = std::io::stdout().flush();
+            let _ = std::io::stderr().flush();
             if let Err(err) = updater::exec_self(&exe_path) {
-                eprintln!("pulse-probe: {err}");
+                eprintln!("pulse-probe: {err}, retrying execv in 250ms...");
+                let _ = std::io::stderr().flush();
+                thread::sleep(Duration::from_millis(250));
+                if let Err(err2) = updater::exec_self(&exe_path) {
+                    eprintln!(
+                        "pulse-probe: execv retry failed ({err2}), exiting with status 1 for supervisor restart"
+                    );
+                    let _ = std::io::stderr().flush();
+                    process::exit(1);
+                }
             }
             break;
         }
@@ -627,6 +724,7 @@ fn main() {
 
         match res {
             Ok(resp) => {
+                consecutive_transport_errors = 0;
                 if cli.once {
                     let code = resp.status();
                     let body = read_body_snippet(resp);
@@ -652,10 +750,15 @@ fn main() {
                 }
                 let elapsed = tick_start.elapsed();
                 if elapsed < base_interval {
-                    sleep_interruptible(base_interval - elapsed);
+                    sleep_interruptible_with_heartbeat(
+                        base_interval - elapsed,
+                        loop_epoch,
+                        &last_progress,
+                    );
                 }
             }
             Err(ureq::Error::Status(code, resp)) => {
+                consecutive_transport_errors = 0;
                 let body = read_body_snippet(resp);
                 if code == 401 {
                     if body.is_empty() {
@@ -679,12 +782,21 @@ fn main() {
                     (backoff_secs * 2).min(30)
                 };
                 eprintln!("pulse-probe: retrying in {backoff_secs}s");
-                sleep_interruptible(Duration::from_secs(backoff_secs));
+                sleep_interruptible_with_heartbeat(
+                    Duration::from_secs(backoff_secs),
+                    loop_epoch,
+                    &last_progress,
+                );
             }
             Err(ureq::Error::Transport(err)) => {
                 if cli.once {
                     eprintln!("pulse-probe: ingest transport error ({err})");
                     process::exit(1);
+                }
+                consecutive_transport_errors = consecutive_transport_errors.saturating_add(1);
+                if consecutive_transport_errors >= 2 {
+                    agent = build_ingest_agent();
+                    consecutive_transport_errors = 0;
                 }
                 backoff_secs = if backoff_secs == 0 {
                     2
@@ -692,7 +804,11 @@ fn main() {
                     (backoff_secs * 2).min(30)
                 };
                 eprintln!("pulse-probe: ingest transport error ({err}), retrying in {backoff_secs}s");
-                sleep_interruptible(Duration::from_secs(backoff_secs));
+                sleep_interruptible_with_heartbeat(
+                    Duration::from_secs(backoff_secs),
+                    loop_epoch,
+                    &last_progress,
+                );
             }
         }
     }
