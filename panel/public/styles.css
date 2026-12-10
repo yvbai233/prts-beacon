@@ -492,7 +492,7 @@ body {
   letter-spacing: -0.02em;
   line-height: 1.35;
   white-space: normal;
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
 }
 
 .agg-sub {
@@ -2366,28 +2366,32 @@ html:where([data-theme="daylight"]),
   }
 
   .agg-cell {
-    padding: 10px 12px;
+    padding: 9px 12px;
     border-bottom: 1px solid var(--border-steel);
   }
 
-  .agg-value,
-  :where([data-theme="daylight"]) .agg-value {
-    font-size: 14px;
-    line-height: 1.4;
-  }
-
-  .agg-cell:nth-child(2n) {
+  .agg-cell:nth-child(2) {
     border-right: none;
   }
 
-  .agg-cell:nth-child(3) {
-    border-right: 1px solid var(--border-steel);
+  .agg-cell:nth-child(3),
+  .agg-cell:nth-child(4) {
+    grid-column: span 2;
+    border-right: none;
   }
 
   .agg-cell-traffic {
     grid-column: span 2;
     border-right: none;
     border-bottom: none;
+  }
+
+  .agg-value {
+    font-size: 14px;
+  }
+
+  :where([data-theme="daylight"]) .agg-value {
+    font-size: 15px;
   }
 
   .filter-bar {
