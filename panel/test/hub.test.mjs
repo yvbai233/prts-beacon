@@ -704,7 +704,7 @@ test("i18n local preferences support system default, manual overrides, and local
     ["zh-CN", ["中国", "香港", "日本", "美国", "欧洲"]],
     ["zh-TW", ["中國", "香港", "日本", "美國", "歐洲"]],
     ["en", ["CN", "HK", "JP", "US", "EU"]],
-    ["ja", ["中国", "香港", "日本", "米国", "欧州"]],
+    ["ja", ["CN", "HK", "JP", "US", "EU"]],
   ];
   for (const [loc, expectedLabels] of pingExpectations) {
     lightEnv.i18n.setLocalePreference(loc);
