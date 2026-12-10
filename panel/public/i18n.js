@@ -2,6 +2,14 @@
   "use strict";
 
   const SUPPORTED_LOCALES = ["zh-CN", "zh-TW", "en", "ja"];
+  const VALID_LOCALE_PREFS = ["system", ...SUPPORTED_LOCALES];
+  const VALID_THEME_PREFS = ["system", "prts", "daylight"];
+  const LANG_STORAGE_KEY = "prts_lang_pref";
+  const THEME_STORAGE_KEY = "prts_theme_pref";
+  const THEME_META_COLORS = {
+    prts: "#111215",
+    daylight: "#E4E9EF",
+  };
 
   const MESSAGES = {
     "zh-CN": {
@@ -17,6 +25,16 @@
       updateBtnTitle: "查看面板与探针版本状态及推送更新",
       updateBtnProbesReady: "v{version} · 探针可更",
       tokenBtn: "设置访问令牌",
+      themeSwitchAria: "界面主题切换",
+      themeAuto: "自动",
+      themeAutoTitle: "跟随系统明暗设置（仅本地记忆）",
+      themeDark: "暗夜",
+      themeDarkTitle: "切换至 PRTS 暗夜主题（仅本地记忆）",
+      themeLight: "白昼",
+      themeLightTitle: "切换至精密白昼主题（仅本地记忆）",
+      langSelectAria: "界面语言切换",
+      langSelectTitle: "切换界面语言（仅本地记忆）",
+      langSystem: "跟随系统",
 
       aggAria: "集群实时汇总",
       aggOnlineNodes: "在线节点",
@@ -218,6 +236,16 @@
       updateBtnTitle: "檢視面板與探針版本狀態及推送更新",
       updateBtnProbesReady: "v{version} · 探針可更",
       tokenBtn: "設定存取權杖",
+      themeSwitchAria: "介面主題切換",
+      themeAuto: "自動",
+      themeAutoTitle: "跟隨系統深淺色設定（僅本機記憶）",
+      themeDark: "暗夜",
+      themeDarkTitle: "切換至 PRTS 暗夜主題（僅本機記憶）",
+      themeLight: "白晝",
+      themeLightTitle: "切換至精密白晝主題（僅本機記憶）",
+      langSelectAria: "介面語言切換",
+      langSelectTitle: "切換介面語言（僅本機記憶）",
+      langSystem: "跟隨系統",
 
       aggAria: "叢集即時彙總",
       aggOnlineNodes: "線上節點",
@@ -419,6 +447,16 @@
       updateBtnTitle: "Inspect panel & probe versions and trigger updates",
       updateBtnProbesReady: "v{version} · Probes ↑",
       tokenBtn: "Set Access Token",
+      themeSwitchAria: "Theme selector",
+      themeAuto: "Auto",
+      themeAutoTitle: "Follow system appearance (saved locally)",
+      themeDark: "Dark",
+      themeDarkTitle: "Switch to PRTS Dark theme (saved locally)",
+      themeLight: "Light",
+      themeLightTitle: "Switch to Precision Daylight theme (saved locally)",
+      langSelectAria: "Language selector",
+      langSelectTitle: "Switch interface language (saved locally)",
+      langSystem: "System",
 
       aggAria: "Fleet live summary",
       aggOnlineNodes: "Online Nodes",
@@ -620,6 +658,16 @@
       updateBtnTitle: "パネルとプローブのバージョン確認・更新配信",
       updateBtnProbesReady: "v{version} · 更新あり",
       tokenBtn: "トークン設定",
+      themeSwitchAria: "テーマ切替",
+      themeAuto: "自動",
+      themeAutoTitle: "システム外観設定に従う（ローカル保存）",
+      themeDark: "ダーク",
+      themeDarkTitle: "PRTS ダークテーマへ切替（ローカル保存）",
+      themeLight: "ライト",
+      themeLightTitle: "精密デイライトテーマへ切替（ローカル保存）",
+      langSelectAria: "表示言語の切替",
+      langSelectTitle: "表示言語を切替（ローカル保存）",
+      langSystem: "システム",
 
       aggAria: "クラスターリアルタイム集計",
       aggOnlineNodes: "オンラインノード",
@@ -809,6 +857,35 @@
     },
   };
 
+  function readStorage(key) {
+    try {
+      return typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function writeStorage(key, value) {
+    try {
+      if (typeof localStorage === "undefined") return;
+      if (value === null || value === "system") {
+        localStorage.removeItem(key);
+      } else {
+        localStorage.setItem(key, value);
+      }
+    } catch {
+      // Ignore storage quota or privacy-mode errors
+    }
+  }
+
+  function normalizeLocalePref(raw) {
+    return typeof raw === "string" && VALID_LOCALE_PREFS.includes(raw) ? raw : "system";
+  }
+
+  function normalizeThemePref(raw) {
+    return typeof raw === "string" && VALID_THEME_PREFS.includes(raw) ? raw : "system";
+  }
+
   function detectLocale(langsInput) {
     const candidates = [];
     if (Array.isArray(langsInput)) {
@@ -845,18 +922,107 @@
     return "en";
   }
 
-  let currentLocale = detectLocale();
+  function resolveLocale(pref, langsInput) {
+    const normalized = normalizeLocalePref(pref);
+    return normalized === "system" ? detectLocale(langsInput) : normalized;
+  }
+
+  function resolveTheme(pref) {
+    const normalized = normalizeThemePref(pref);
+    if (normalized === "prts" || normalized === "daylight") {
+      return normalized;
+    }
+    try {
+      if (
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-color-scheme: light)").matches
+      ) {
+        return "daylight";
+      }
+    } catch {
+      // Fallback to dark theme
+    }
+    return "prts";
+  }
+
+  let currentLocalePref = normalizeLocalePref(readStorage(LANG_STORAGE_KEY));
+  let currentLocale = resolveLocale(currentLocalePref);
+  let currentThemePref = normalizeThemePref(readStorage(THEME_STORAGE_KEY));
+  let currentTheme = resolveTheme(currentThemePref);
 
   function getLocale() {
     return currentLocale;
   }
 
-  function refreshLocale(langsInput) {
-    currentLocale = detectLocale(langsInput);
+  function getLocalePreference() {
+    return currentLocalePref;
+  }
+
+  function setLocalePreference(pref, langsInput) {
+    currentLocalePref = normalizeLocalePref(pref);
+    writeStorage(LANG_STORAGE_KEY, currentLocalePref);
+    currentLocale = resolveLocale(currentLocalePref, langsInput);
     if (typeof document !== "undefined" && document.documentElement) {
       document.documentElement.lang = currentLocale;
     }
     return currentLocale;
+  }
+
+  function refreshLocale(langsInput) {
+    currentLocale = resolveLocale(currentLocalePref, langsInput);
+    if (typeof document !== "undefined" && document.documentElement) {
+      document.documentElement.lang = currentLocale;
+    }
+    return currentLocale;
+  }
+
+  function syncLocaleFromStorage(langsInput) {
+    currentLocalePref = normalizeLocalePref(readStorage(LANG_STORAGE_KEY));
+    return refreshLocale(langsInput);
+  }
+
+  function getThemePreference() {
+    return currentThemePref;
+  }
+
+  function getResolvedTheme() {
+    return currentTheme;
+  }
+
+  function applyTheme(pref, root) {
+    const doc = root || (typeof document !== "undefined" ? document : null);
+    if (pref !== undefined) {
+      currentThemePref = normalizeThemePref(pref);
+    }
+    currentTheme = resolveTheme(currentThemePref);
+    if (doc && doc.documentElement && typeof doc.documentElement.setAttribute === "function") {
+      doc.documentElement.setAttribute("data-theme", currentTheme);
+    }
+    if (doc && typeof doc.querySelector === "function") {
+      const meta = doc.querySelector('meta[name="theme-color"]');
+      if (meta && THEME_META_COLORS[currentTheme]) {
+        meta.setAttribute("content", THEME_META_COLORS[currentTheme]);
+      }
+    }
+    if (doc && typeof doc.querySelectorAll === "function") {
+      for (const btn of doc.querySelectorAll("[data-theme-pref]")) {
+        const val = btn.getAttribute("data-theme-pref");
+        btn.setAttribute("aria-pressed", val === currentThemePref ? "true" : "false");
+      }
+    }
+    return currentTheme;
+  }
+
+  function syncThemeFromStorage(root) {
+    currentThemePref = normalizeThemePref(readStorage(THEME_STORAGE_KEY));
+    return applyTheme(currentThemePref, root);
+  }
+
+  function setThemePreference(pref, root) {
+    const normalized = normalizeThemePref(pref);
+    writeStorage(THEME_STORAGE_KEY, normalized);
+    return applyTheme(normalized, root);
   }
 
   function t(key, vars) {
@@ -904,12 +1070,38 @@
     }
   }
 
+  // Zero-FOUC head bootstrap: apply saved/system theme & document lang before first paint
+  if (typeof document !== "undefined") {
+    if (document.documentElement) {
+      document.documentElement.lang = currentLocale;
+    }
+    if ("title" in document) {
+      document.title = t("pageTitle");
+    }
+    applyTheme(currentThemePref, document);
+  }
+
   globalThis.PRTS_I18N = {
     SUPPORTED_LOCALES,
+    VALID_LOCALE_PREFS,
+    VALID_THEME_PREFS,
+    LANG_STORAGE_KEY,
+    THEME_STORAGE_KEY,
+    THEME_META_COLORS,
     MESSAGES,
     detectLocale,
+    resolveLocale,
+    resolveTheme,
     getLocale,
+    getLocalePreference,
+    setLocalePreference,
     refreshLocale,
+    syncLocaleFromStorage,
+    getThemePreference,
+    getResolvedTheme,
+    setThemePreference,
+    applyTheme,
+    syncThemeFromStorage,
     t,
     applyDocumentI18n,
   };

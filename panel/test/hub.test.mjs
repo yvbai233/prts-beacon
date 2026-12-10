@@ -543,19 +543,56 @@ test("performWorkerSelfUpdate aborts on SHA-256 mismatch or missing MONITOR_HUB 
 
 const PANEL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-function loadI18nModule(langs = ["en-US"]) {
+function loadI18nModule(langs = ["en-US"], opts = {}) {
   const code = fs.readFileSync(path.join(PANEL_ROOT, "public", "i18n.js"), "utf8");
+  const store = new Map(Object.entries(opts.storage || {}));
+  let themeAttr = "";
+  let metaColor = "#111215";
+  const prefersLight = Boolean(opts.prefersLight);
   const sandbox = {
     navigator: { languages: langs, language: langs[0] || "" },
-    document: { documentElement: { lang: "zh-CN" }, title: "" },
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    },
+    window: {
+      matchMedia: (q) => ({
+        matches: q.includes("light") ? prefersLight : !prefersLight,
+      }),
+    },
+    document: {
+      documentElement: {
+        lang: "zh-CN",
+        setAttribute: (k, v) => {
+          if (k === "data-theme") themeAttr = String(v);
+        },
+        getAttribute: (k) => (k === "data-theme" ? themeAttr : null),
+      },
+      title: "",
+      querySelector: (sel) =>
+        sel === 'meta[name="theme-color"]'
+          ? {
+              setAttribute: (k, v) => {
+                if (k === "content") metaColor = String(v);
+              },
+            }
+          : null,
+      querySelectorAll: () => [],
+    },
   };
   sandbox.globalThis = sandbox;
   vm.runInNewContext(code, sandbox, { filename: "i18n.js" });
-  return sandbox.PRTS_I18N;
+  return {
+    i18n: sandbox.PRTS_I18N,
+    store,
+    getThemeAttr: () => themeAttr,
+    getMetaColor: () => metaColor,
+  };
 }
 
 test("i18n detectLocale maps zh-CN, zh-TW, en, ja and fallbacks accurately", () => {
-  const i18n = loadI18nModule(["en-US"]);
+  const { i18n } = loadI18nModule(["en-US"]);
   assert.deepEqual(Array.from(i18n.SUPPORTED_LOCALES), ["zh-CN", "zh-TW", "en", "ja"]);
 
   const cases = [
@@ -585,8 +622,86 @@ test("i18n detectLocale maps zh-CN, zh-TW, en, ja and fallbacks accurately", () 
   }
 });
 
+test("i18n local preferences support system default, manual overrides, and localStorage cleanup", () => {
+  // Default system mode follows OS light preference and browser language
+  const lightEnv = loadI18nModule(["ja-JP"], { prefersLight: true });
+  assert.equal(lightEnv.i18n.getThemePreference(), "system");
+  assert.equal(lightEnv.i18n.getResolvedTheme(), "daylight");
+  assert.equal(lightEnv.getThemeAttr(), "daylight");
+  assert.equal(lightEnv.getMetaColor(), "#E4E9EF");
+  assert.equal(lightEnv.i18n.getLocalePreference(), "system");
+  assert.equal(lightEnv.i18n.getLocale(), "ja");
+
+  // Manual theme & language overrides persist to localStorage
+  lightEnv.i18n.setThemePreference("prts");
+  assert.equal(lightEnv.i18n.getThemePreference(), "prts");
+  assert.equal(lightEnv.i18n.getResolvedTheme(), "prts");
+  assert.equal(lightEnv.getThemeAttr(), "prts");
+  assert.equal(lightEnv.getMetaColor(), "#111215");
+  assert.equal(lightEnv.store.get("prts_theme_pref"), "prts");
+
+  lightEnv.i18n.setLocalePreference("zh-TW");
+  assert.equal(lightEnv.i18n.getLocalePreference(), "zh-TW");
+  assert.equal(lightEnv.i18n.getLocale(), "zh-TW");
+  assert.equal(lightEnv.store.get("prts_lang_pref"), "zh-TW");
+
+  // Switching back to "system" removes localStorage key and re-follows device
+  lightEnv.i18n.setThemePreference("system");
+  assert.equal(lightEnv.store.has("prts_theme_pref"), false);
+  assert.equal(lightEnv.i18n.getResolvedTheme(), "daylight");
+
+  lightEnv.i18n.setLocalePreference("system");
+  assert.equal(lightEnv.store.has("prts_lang_pref"), false);
+  assert.equal(lightEnv.i18n.getLocale(), "ja");
+
+  // Invalid stored values safely fall back to system
+  const badStored = loadI18nModule(["zh-CN"], {
+    prefersLight: false,
+    storage: { prts_theme_pref: "invalid", prts_lang_pref: "xx-YY" },
+  });
+  assert.equal(badStored.i18n.getThemePreference(), "system");
+  assert.equal(badStored.i18n.getResolvedTheme(), "prts");
+  assert.equal(badStored.i18n.getLocalePreference(), "system");
+  assert.equal(badStored.i18n.getLocale(), "zh-CN");
+
+  // Restricted localStorage (throws SecurityError): manual switches must still stick in-memory
+  const code = fs.readFileSync(path.join(PANEL_ROOT, "public", "i18n.js"), "utf8");
+  const throwingStorage = {
+    getItem() {
+      throw new Error("SecurityError");
+    },
+    setItem() {
+      throw new Error("SecurityError");
+    },
+    removeItem() {
+      throw new Error("SecurityError");
+    },
+  };
+  const restrictedSandbox = {
+    navigator: { languages: ["en-US"], language: "en-US" },
+    localStorage: throwingStorage,
+    window: { matchMedia: () => ({ matches: false }) },
+    document: {
+      documentElement: { lang: "zh-CN", setAttribute() {} },
+      title: "",
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+  };
+  restrictedSandbox.globalThis = restrictedSandbox;
+  vm.runInNewContext(code, restrictedSandbox, { filename: "i18n.js" });
+  restrictedSandbox.PRTS_I18N.setLocalePreference("ja");
+  restrictedSandbox.PRTS_I18N.refreshLocale();
+  assert.equal(restrictedSandbox.PRTS_I18N.getLocalePreference(), "ja");
+  assert.equal(restrictedSandbox.PRTS_I18N.getLocale(), "ja");
+  restrictedSandbox.PRTS_I18N.setThemePreference("daylight");
+  restrictedSandbox.PRTS_I18N.applyTheme();
+  assert.equal(restrictedSandbox.PRTS_I18N.getThemePreference(), "daylight");
+  assert.equal(restrictedSandbox.PRTS_I18N.getResolvedTheme(), "daylight");
+});
+
 test("i18n dictionaries have full 4-locale parity and exact HTML/JS key coverage", () => {
-  const i18n = loadI18nModule(["en-US"]);
+  const { i18n } = loadI18nModule(["en-US"]);
   const locales = Array.from(i18n.SUPPORTED_LOCALES);
   const baseLocale = locales[0];
   const baseDict = i18n.MESSAGES[baseLocale];
@@ -638,7 +753,7 @@ test("i18n dictionaries have full 4-locale parity and exact HTML/JS key coverage
   assert.deepEqual(unused, [], `unused i18n keys: ${unused.join(", ")}`);
 });
 
-test("panel uses automatic device prefers-color-scheme with all legacy cloud theme sync removed", () => {
+test("panel uses local theme/language preferences with follow-system default and zero server theme sync", () => {
   const wrangler = fs.readFileSync(path.join(PANEL_ROOT, "wrangler.toml"), "utf8");
   const html = fs.readFileSync(path.join(PANEL_ROOT, "public", "index.html"), "utf8");
   const css = fs.readFileSync(path.join(PANEL_ROOT, "public", "styles.css"), "utf8");
@@ -649,17 +764,23 @@ test("panel uses automatic device prefers-color-scheme with all legacy cloud the
   assert.match(wrangler, /run_worker_first\s*=\s*\[\s*"\/api\/\*"\s*\]/);
   assert.doesNotMatch(wrangler, /"\/index\.html"/);
 
-  assert.match(html, /media="\(prefers-color-scheme:\s*dark\)"/);
-  assert.match(html, /media="\(prefers-color-scheme:\s*light\)"/);
   assert.ok(
-    html.indexOf('<script src="/i18n.js" defer></script>') <
-      html.indexOf('<script src="/app.js" defer></script>'),
-    "i18n.js must load before app.js"
+    html.indexOf('<script src="/i18n.js"></script>') <
+      html.indexOf('<link rel="stylesheet" href="/styles.css" />'),
+    "i18n.js must load in <head> before styles.css for zero-FOUC local theme/locale bootstrap"
   );
-  assert.doesNotMatch(html, /data-theme|theme-switch|theme-banner/);
+  assert.match(html, /id="theme-switch"/);
+  assert.match(html, /data-theme-pref="system"/);
+  assert.match(html, /data-theme-pref="prts"/);
+  assert.match(html, /data-theme-pref="daylight"/);
+  assert.match(html, /id="lang-select"/);
+  assert.match(html, /<option value="system"/);
+  assert.doesNotMatch(html, /theme-banner/);
 
-  assert.match(css, /@media\s*\(prefers-color-scheme:\s*light\)/);
-  assert.doesNotMatch(css, /data-theme|\.theme-switch|\.theme-banner/);
+  assert.match(css, /:root\[data-theme="daylight"\]/);
+  assert.match(css, /\.theme-switch/);
+  assert.match(css, /\.lang-switch/);
+  assert.doesNotMatch(css, /\.theme-banner/);
 
   for (const [name, content] of [
     ["app.js", appJs],
@@ -668,8 +789,8 @@ test("panel uses automatic device prefers-color-scheme with all legacy cloud the
   ]) {
     assert.doesNotMatch(
       content,
-      /\/api\/theme|HTMLRewriter|getUiTheme|handleSetTheme|saveTheme|applyTheme|showThemeNotice/,
-      `legacy theme sync code found in ${name}`
+      /\/api\/theme|HTMLRewriter|getUiTheme|handleSetTheme|saveTheme|showThemeNotice/,
+      `legacy server theme sync code found in ${name}`
     );
   }
 });

@@ -15,7 +15,7 @@
 - **全發行版通用的極輕靜態 Rust 探針（`probe/`）**：採用 `musl` 純靜態編譯（`x86_64` ~1.8 MB / `aarch64` ~1.5 MB），不依賴宿主機 `glibc` 版本或任何外部執行環境，可直接運行於 Debian / Ubuntu / RHEL / CentOS / Rocky / Alma / Arch / Alpine 等主流 Linux 發行版與精簡容器；無 Tokio / serde 相依，常駐記憶體僅約 **2–4 MB**，並支援 `cgroup v2` 自動辨識容器真實 CPU／記憶體配額。
 - **零成本 Cloudflare 無伺服器面板（`panel/`）**：由 **Cloudflare Workers + Static Assets + 單一 SQLite Durable Object (`MonitorHub`) + WebSocket Hibernation API** 驅動，免費方案即可承載多台節點即時更新與 60 點歷史走勢。
 - **標準 ICMP `ping` 多線延遲與遺失率監測**：獨立背景執行緒並行呼叫系統 `ping`（自動相容常見 `iputils` 與 `BusyBox` 實作），預設監測中國、香港、日本、美國、歐洲 5 地，採最近 20 次滑動視窗統計封包遺失率。
-- **四語介面與裝置自適應雙主題**：內建 **简体中文 / 繁體中文 / English / 日本語** 四套完整介面語言，自動跟隨瀏覽器與作業系統語言設定；內建 **PRTS 暗夜** 戰術工業風與 **精密白晝** 儀器控制台雙主題，透過 CSS `prefers-color-scheme` 零閃爍自動跟隨裝置深淺色模式（不需 Cookie、`localStorage` 或伺服器端 SSR 注入）。
+- **四語介面與雙主題切換（支援跟隨系統與本機記憶）**：內建 **简体中文 / 繁體中文 / English / 日本語** 四套完整介面語言與 **PRTS 暗夜 / 精密白晝** 兩套主題，預設**跟隨系統**（自動回應瀏覽器語言與 `prefers-color-scheme`），亦可於頂欄隨時手動切換並透過瀏覽器 `localStorage` 本機記憶，零閃爍生效且零 Worker SSR 消耗。
 - **端對端自動更新**：探針每 6 小時背景檢查新版並經 SHA-256 校驗與 `execv` 同 PID 無縫熱重啟（亦支援從面板一鍵推送 5 秒內全叢集升級）；面板提供 Workers Builds、無 CI 原地自我熱更新與 GitHub Actions 三種自動化方案。
 
 ---

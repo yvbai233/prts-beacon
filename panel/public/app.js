@@ -53,6 +53,8 @@
     wsStatus: document.getElementById("ws-status"),
     wsStatusText: document.getElementById("ws-status-text"),
     sysClock: document.getElementById("sys-clock"),
+    langSelect: document.getElementById("lang-select"),
+    themeSwitch: document.getElementById("theme-switch"),
     deployBtn: document.getElementById("deploy-btn"),
     updateBtn: document.getElementById("update-btn"),
     tokenBtn: document.getElementById("token-btn"),
@@ -130,6 +132,12 @@
   if (i18n && typeof i18n.refreshLocale === "function") {
     i18n.refreshLocale();
     i18n.applyDocumentI18n(document);
+    if (typeof i18n.applyTheme === "function") {
+      i18n.applyTheme(undefined, document);
+    }
+    if (els.langSelect && typeof i18n.getLocalePreference === "function") {
+      els.langSelect.value = i18n.getLocalePreference();
+    }
   }
 
   function escapeHtml(str) {
@@ -1631,6 +1639,9 @@
     if (i18n && typeof i18n.refreshLocale === "function") {
       i18n.refreshLocale();
       i18n.applyDocumentI18n(document);
+      if (els.langSelect && typeof i18n.getLocalePreference === "function") {
+        els.langSelect.value = i18n.getLocalePreference();
+      }
     }
     setWsStatus(state.wsState, state.wsLabelKey);
     if (els.deployTokenToggleBtn && els.deployTokenInput) {
@@ -1663,7 +1674,64 @@
     }
   }
 
-  window.addEventListener("languagechange", refreshLocalizedUi);
+  if (els.themeSwitch && i18n && typeof i18n.setThemePreference === "function") {
+    els.themeSwitch.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-theme-pref]");
+      if (!btn) return;
+      const nextPref = btn.getAttribute("data-theme-pref");
+      if (nextPref) {
+        i18n.setThemePreference(nextPref, document);
+      }
+    });
+  }
+
+  if (els.langSelect && i18n && typeof i18n.setLocalePreference === "function") {
+    els.langSelect.addEventListener("change", () => {
+      i18n.setLocalePreference(els.langSelect.value);
+      refreshLocalizedUi();
+    });
+  }
+
+  if (
+    typeof window.matchMedia === "function" &&
+    i18n &&
+    typeof i18n.applyTheme === "function"
+  ) {
+    const colorSchemeMq = window.matchMedia("(prefers-color-scheme: light)");
+    const onSystemThemeChange = () => {
+      if (i18n.getThemePreference() === "system") {
+        i18n.applyTheme("system", document);
+      }
+    };
+    if (typeof colorSchemeMq.addEventListener === "function") {
+      colorSchemeMq.addEventListener("change", onSystemThemeChange);
+    } else if (typeof colorSchemeMq.addListener === "function") {
+      colorSchemeMq.addListener(onSystemThemeChange);
+    }
+  }
+
+  window.addEventListener("languagechange", () => {
+    if (!i18n || i18n.getLocalePreference() === "system") {
+      refreshLocalizedUi();
+    }
+  });
+
+  window.addEventListener("storage", (e) => {
+    if (!i18n) return;
+    if (!e || e.key === null || e.key === i18n.THEME_STORAGE_KEY) {
+      if (typeof i18n.syncThemeFromStorage === "function") {
+        i18n.syncThemeFromStorage(document);
+      } else {
+        i18n.applyTheme(undefined, document);
+      }
+    }
+    if (!e || e.key === null || e.key === i18n.LANG_STORAGE_KEY) {
+      if (typeof i18n.syncLocaleFromStorage === "function") {
+        i18n.syncLocaleFromStorage();
+      }
+      refreshLocalizedUi();
+    }
+  });
 
   // Keep relative offline timestamps & durations fresh every 2s
   setInterval(() => {
