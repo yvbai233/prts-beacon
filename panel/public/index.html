@@ -2,7 +2,7 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#111215" />
     <title>PRTS // 节点遥测终端</title>
     <script src="/i18n.js"></script>
@@ -137,7 +137,7 @@
               title="查看面板与探针版本状态及推送更新"
               data-i18n-title="updateBtnTitle"
             >
-              v1.3.2
+              v2.0.0
             </button>
             <button id="token-btn" class="btn btn-ghost" type="button" data-i18n="tokenBtn" hidden>
               设置访问令牌
@@ -266,7 +266,7 @@
         <div class="update-grid">
           <div class="update-card">
             <div class="update-card-label mono" data-i18n="updateCardPanelLabel">PANEL_RUNTIME // 面板版本</div>
-            <div id="update-panel-status" class="update-meta-row mono">当前 v1.3.2 · 检测中...</div>
+            <div id="update-panel-status" class="update-meta-row mono">当前 v2.0.0 · 检测中...</div>
             <div id="update-panel-mode" class="update-mode-row mono" data-i18n="updateModeDetecting">更新模式检测中...</div>
             <div id="update-panel-last" class="update-last-row mono" hidden></div>
             <a
@@ -483,7 +483,10 @@
           </div>
         </section>
 
+        <div id="mobile-backdrop" class="mobile-backdrop" hidden aria-hidden="true"></div>
+
         <aside id="inspector" class="inspector hud-frame is-active" aria-label="节点详细档案" data-i18n-aria-label="inspectorAria" hidden>
+          <div id="insp-handle" class="sheet-handle" aria-hidden="true"><span></span></div>
           <span class="hud-corner tl" aria-hidden="true"></span>
           <span class="hud-corner tr" aria-hidden="true"></span>
           <span class="hud-corner bl" aria-hidden="true"></span>

@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "1.3.2";
+  const APP_VERSION = "2.0.0";
   const UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000;
   const OFFLINE_THRESHOLD_MS = 20000;
   const MAX_HISTORY = 60;
@@ -39,6 +39,8 @@
     rowMap: new Map(),
     renderedGroupKeys: "",
     selectedId: null,
+    inspectorHistoryPushed: false,
+    pendingHistoryBack: 0,
     activeGroup: "all",
     search: "",
     viewToken: localStorage.getItem("pulse_view_token") || "",
@@ -127,7 +129,9 @@
     fleetTbody: document.getElementById("fleet-tbody"),
     podmanSnippet: document.getElementById("podman-snippet"),
     copySnippetBtn: document.getElementById("copy-snippet-btn"),
+    mobileBackdrop: document.getElementById("mobile-backdrop"),
     inspector: document.getElementById("inspector"),
+    inspHandle: document.getElementById("insp-handle"),
     inspScan: document.getElementById("insp-scan"),
     inspDot: document.getElementById("insp-dot"),
     inspName: document.getElementById("insp-name"),
@@ -487,13 +491,71 @@
     }
   }
 
+  function isMobileViewport() {
+    return (
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(max-width: 720px)").matches
+    );
+  }
+
+  function isTabletStackedViewport() {
+    return (
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(max-width: 1160px)").matches
+    );
+  }
+
+  function resetInspectorDragStyle() {
+    if (els.inspector) {
+      if (els.inspector.style) {
+        els.inspector.style.transform = "";
+        els.inspector.style.transition = "";
+      }
+      els.inspector.classList.remove("is-dragging");
+    }
+    if (els.mobileBackdrop && els.mobileBackdrop.style) {
+      els.mobileBackdrop.style.opacity = "";
+    }
+  }
+
+  function syncMobileSheetState() {
+    const sheetOpen = Boolean(
+      state.selectedId && state.nodes.has(state.selectedId) && isMobileViewport()
+    );
+    if (els.mobileBackdrop) {
+      els.mobileBackdrop.hidden = !sheetOpen;
+    }
+    if (typeof document !== "undefined" && document.body && document.body.classList) {
+      document.body.classList.toggle("has-mobile-sheet", sheetOpen);
+    }
+    if (!sheetOpen) {
+      resetInspectorDragStyle();
+    }
+  }
+
+  function scrollPanelIntoViewOnCompact(panelEl) {
+    if (
+      panelEl &&
+      isTabletStackedViewport() &&
+      typeof panelEl.scrollIntoView === "function"
+    ) {
+      try {
+        panelEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      } catch {
+        panelEl.scrollIntoView();
+      }
+    }
+  }
+
   if (els.updateBtn && els.updatePanel) {
     els.updateBtn.addEventListener("click", () => {
       const nextHidden = !els.updatePanel.hidden;
       els.updatePanel.hidden = nextHidden;
       if (!nextHidden) {
+        if (els.deployPanel) els.deployPanel.hidden = true;
         ensureUpdatePollStarted();
         renderUpdateCenter();
+        scrollPanelIntoViewOnCompact(els.updatePanel);
       }
     });
   }
@@ -718,7 +780,9 @@
       typeof forceOpen === "boolean" ? !forceOpen : !els.deployPanel.hidden;
     els.deployPanel.hidden = nextHidden;
     if (!nextHidden) {
+      if (els.updatePanel) els.updatePanel.hidden = true;
       renderDeploySnippets();
+      scrollPanelIntoViewOnCompact(els.deployPanel);
     }
   }
 
@@ -1001,6 +1065,7 @@
           </div>
           <div class="node-meta mono">${statusText}</div>
         </div>
+        <span class="mobile-chevron" aria-hidden="true">›</span>
       </div>`,
       `<div class="metric-stack">
         <div class="cpu-row">
@@ -1083,6 +1148,16 @@
       }
     }
 
+    const cardLabels = [
+      null,
+      t("cardCpu"),
+      t("cardMem"),
+      t("cardDisk"),
+      t("cardTraffic"),
+      t("cardPing"),
+      t("cardLoad"),
+    ];
+
     visible.forEach((node, idx) => {
       let tr = state.rowMap.get(node.id);
       if (!tr) {
@@ -1104,6 +1179,9 @@
       const cellHtmls = buildNodeCellHtmls(node);
       const cells = tr.children;
       for (let i = 0; i < 7; i++) {
+        if (cardLabels[i] && cells[i].getAttribute("data-label") !== cardLabels[i]) {
+          cells[i].setAttribute("data-label", cardLabels[i]);
+        }
         if (tr._cellCache[i] !== cellHtmls[i]) {
           cells[i].innerHTML = cellHtmls[i];
           tr._cellCache[i] = cellHtmls[i];
@@ -1124,18 +1202,77 @@
     els.inspScan.classList.add("is-scanning");
   }
 
+  function openInspector(id) {
+    if (!id || !state.nodes.has(id)) return;
+    const wasOpen = Boolean(state.selectedId);
+    const changed = state.selectedId !== id;
+    state.selectedId = id;
+    els.removeForm.hidden = true;
+    resetInspectorDragStyle();
+
+    if (
+      !wasOpen &&
+      isMobileViewport() &&
+      !state.inspectorHistoryPushed &&
+      typeof history !== "undefined" &&
+      typeof history.pushState === "function"
+    ) {
+      try {
+        history.pushState({ prtsSheet: "inspector" }, "");
+        state.inspectorHistoryPushed = true;
+      } catch {
+        // Ignore restricted history state
+      }
+    }
+
+    render();
+
+    if (isMobileViewport()) {
+      if (els.inspector && (changed || !wasOpen)) {
+        els.inspector.scrollTop = 0;
+      }
+    } else if (isTabletStackedViewport()) {
+      scrollPanelIntoViewOnCompact(els.inspector);
+    }
+
+    if (changed) {
+      triggerSweepScan();
+    }
+  }
+
+  function closeInspector(opts = {}) {
+    if (!state.selectedId && !opts.force) return;
+    state.selectedId = null;
+    els.removeForm.hidden = true;
+    if (els.ingestTokenInput) {
+      els.ingestTokenInput.value = "";
+    }
+    resetInspectorDragStyle();
+
+    const shouldPopHistory = !opts.fromPopstate && state.inspectorHistoryPushed;
+    state.inspectorHistoryPushed = false;
+    render();
+
+    if (
+      shouldPopHistory &&
+      typeof history !== "undefined" &&
+      typeof history.back === "function"
+    ) {
+      state.pendingHistoryBack++;
+      try {
+        history.back();
+      } catch {
+        state.pendingHistoryBack = Math.max(0, state.pendingHistoryBack - 1);
+      }
+    }
+  }
+
   els.fleetTbody.addEventListener("click", (e) => {
     const row = e.target.closest("tr[data-id]");
     if (!row) return;
     const id = row.getAttribute("data-id");
     if (!id) return;
-    const changed = state.selectedId !== id;
-    state.selectedId = id;
-    els.removeForm.hidden = true;
-    render();
-    if (changed) {
-      triggerSweepScan();
-    }
+    openInspector(id);
   });
 
   // Tactical hard-angled SVG trend chart (Section 11.2)
@@ -1258,11 +1395,13 @@
     if (!node) {
       els.inspector.hidden = true;
       els.workspace.classList.remove("has-inspector");
+      syncMobileSheetState();
       return;
     }
 
     els.inspector.hidden = false;
     els.workspace.classList.add("has-inspector");
+    syncMobileSheetState();
 
     const online = isOnline(node);
     els.inspDot.className = `status-diamond ${online ? "" : "offline"}`;
@@ -1439,10 +1578,158 @@
   }
 
   els.inspClose.addEventListener("click", () => {
-    state.selectedId = null;
-    els.removeForm.hidden = true;
-    render();
+    closeInspector();
   });
+
+  if (els.mobileBackdrop) {
+    els.mobileBackdrop.addEventListener("click", () => {
+      closeInspector();
+    });
+  }
+
+  // Mobile bottom-sheet swipe-down to dismiss
+  if (els.inspector) {
+    let dragActive = false;
+    let dragLocked = false;
+    let startX = 0;
+    let startY = 0;
+    let lastDy = 0;
+    let startTime = 0;
+
+    els.inspector.addEventListener(
+      "touchstart",
+      (e) => {
+        if (!isMobileViewport() || !state.selectedId || !e.touches || e.touches.length !== 1) {
+          dragActive = false;
+          return;
+        }
+        if (
+          e.target &&
+          typeof e.target.closest === "function" &&
+          e.target.closest("button, input, select, textarea, a")
+        ) {
+          dragActive = false;
+          return;
+        }
+        const onHeader = Boolean(
+          e.target &&
+            typeof e.target.closest === "function" &&
+            e.target.closest("#insp-handle, .section-bar, .inspector-head")
+        );
+        if (!onHeader && (els.inspector.scrollTop || 0) > 2) {
+          dragActive = false;
+          return;
+        }
+        dragActive = true;
+        dragLocked = false;
+        startX = e.touches[0].clientX;
+        startY = e.touches[0].clientY;
+        lastDy = 0;
+        startTime = Date.now();
+      },
+      { passive: true }
+    );
+
+    els.inspector.addEventListener(
+      "touchmove",
+      (e) => {
+        if (!dragActive || !e.touches || e.touches.length !== 1) return;
+        const dy = e.touches[0].clientY - startY;
+        const dx = e.touches[0].clientX - startX;
+        if (!dragLocked) {
+          if (dy <= 8) return;
+          if (Math.abs(dx) > dy || (els.inspector.scrollTop || 0) > 2) {
+            dragActive = false;
+            return;
+          }
+          dragLocked = true;
+          els.inspector.classList.add("is-dragging");
+        }
+        if (e.cancelable) {
+          e.preventDefault();
+        }
+        lastDy = Math.max(0, Math.min(dy, 420));
+        if (els.inspector.style) {
+          els.inspector.style.transform = `translateY(${lastDy}px)`;
+        }
+        if (els.mobileBackdrop && els.mobileBackdrop.style) {
+          const fade = Math.max(0.25, 1 - lastDy / 320);
+          els.mobileBackdrop.style.opacity = fade.toFixed(2);
+        }
+      },
+      { passive: false }
+    );
+
+    const finishDrag = () => {
+      if (!dragActive) return;
+      const wasLocked = dragLocked;
+      const dy = lastDy;
+      const elapsed = Math.max(1, Date.now() - startTime);
+      dragActive = false;
+      dragLocked = false;
+      lastDy = 0;
+      if (!wasLocked) return;
+
+      els.inspector.classList.remove("is-dragging");
+      const velocity = dy / elapsed;
+      if (dy >= 72 || (dy >= 28 && velocity >= 0.45)) {
+        closeInspector();
+      } else {
+        if (els.inspector.style) {
+          els.inspector.style.transition = "transform 180ms var(--ease-tactical)";
+          els.inspector.style.transform = "translateY(0)";
+        }
+        if (els.mobileBackdrop && els.mobileBackdrop.style) {
+          els.mobileBackdrop.style.opacity = "";
+        }
+        setTimeout(() => {
+          if (!dragLocked) {
+            resetInspectorDragStyle();
+          }
+        }, 200);
+      }
+    };
+
+    els.inspector.addEventListener("touchend", finishDrag, { passive: true });
+    els.inspector.addEventListener("touchcancel", finishDrag, { passive: true });
+  }
+
+  window.addEventListener("popstate", () => {
+    if (state.pendingHistoryBack > 0) {
+      state.pendingHistoryBack--;
+      return;
+    }
+    if (state.inspectorHistoryPushed || (state.selectedId && isMobileViewport())) {
+      state.inspectorHistoryPushed = false;
+      closeInspector({ fromPopstate: true });
+    }
+  });
+
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      if (els.removeForm && !els.removeForm.hidden) {
+        els.removeForm.hidden = true;
+        if (els.ingestTokenInput) els.ingestTokenInput.value = "";
+      } else if (state.selectedId) {
+        closeInspector();
+      } else if (els.deployPanel && !els.deployPanel.hidden) {
+        toggleDeployPanel(false);
+      } else if (els.updatePanel && !els.updatePanel.hidden) {
+        els.updatePanel.hidden = true;
+      }
+    });
+  }
+
+  if (typeof window.matchMedia === "function") {
+    const mobileMq = window.matchMedia("(max-width: 720px)");
+    const onViewportChange = () => syncMobileSheetState();
+    if (typeof mobileMq.addEventListener === "function") {
+      mobileMq.addEventListener("change", onViewportChange);
+    } else if (typeof mobileMq.addListener === "function") {
+      mobileMq.addListener(onViewportChange);
+    }
+  }
 
   function setRemoveError(key, vars = null) {
     state.removeErrorState = { key, vars };
@@ -1482,10 +1769,7 @@
       }
       state.nodes.delete(state.selectedId);
       state.history.delete(state.selectedId);
-      state.selectedId = null;
-      els.ingestTokenInput.value = "";
-      els.removeForm.hidden = true;
-      render();
+      closeInspector();
     } catch {
       setRemoveError("removeNetworkError");
     }
@@ -1512,7 +1796,9 @@
       state.history.set(id, points.slice(-MAX_HISTORY));
     }
     if (state.selectedId && !state.nodes.has(state.selectedId)) {
-      state.selectedId = null;
+      closeInspector();
+      ensureUpdatePollStarted();
+      return;
     }
     render();
     ensureUpdatePollStarted();
@@ -1657,8 +1943,11 @@
         } else if (msg.type === "remove") {
           state.nodes.delete(msg.id);
           state.history.delete(msg.id);
-          if (state.selectedId === msg.id) state.selectedId = null;
-          render();
+          if (state.selectedId === msg.id) {
+            closeInspector();
+          } else {
+            render();
+          }
         }
       } catch {
         // Ignore malformed frame
