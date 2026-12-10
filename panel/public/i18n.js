@@ -126,7 +126,7 @@
       deployInterval15: "15 秒（省额度，免费额度约 15+ 台）",
       deployInterval30: "30 秒（低频巡检，30+ 台）",
       deployPingModeLabel: "PING_MODE // 延迟检测",
-      deployPingDefault: "默认五地（中/港/日/美/欧）",
+      deployPingDefault: "默认五地（CN/HK/JP/US/EU）",
       deployPingNone: "关闭延迟探测（--ping none）",
       deployPingCustom: "自定义探测目标",
       deployPingCustomLabel: "PING_TARGETS // 自定义目标 (名称=IP或域名,逗号分隔)",
@@ -170,11 +170,6 @@
 
       pingTimeout: "超时",
       pingChipTitle: "{name} ({target}) · {val} · 丢包 {loss}%",
-      pingRegionCn: "中国",
-      pingRegionHk: "香港",
-      pingRegionJp: "日本",
-      pingRegionUs: "美国",
-      pingRegionEu: "欧洲",
 
       inspectorAria: "节点详细档案",
       inspectorSectionTitle: "节点详细档案",
@@ -343,7 +338,7 @@
       deployInterval15: "15 秒（省額度，免費額度約 15+ 台）",
       deployInterval30: "30 秒（低頻巡檢，30+ 台）",
       deployPingModeLabel: "PING_MODE // 延遲偵測",
-      deployPingDefault: "預設五地（中/港/日/美/歐）",
+      deployPingDefault: "預設五地（CN/HK/JP/US/EU）",
       deployPingNone: "關閉延遲探測（--ping none）",
       deployPingCustom: "自訂探測目標",
       deployPingCustomLabel: "PING_TARGETS // 自訂目標 (名稱=IP或網域,逗號分隔)",
@@ -387,11 +382,6 @@
 
       pingTimeout: "逾時",
       pingChipTitle: "{name} ({target}) · {val} · 遺失率 {loss}%",
-      pingRegionCn: "中國",
-      pingRegionHk: "香港",
-      pingRegionJp: "日本",
-      pingRegionUs: "美國",
-      pingRegionEu: "歐洲",
 
       inspectorAria: "節點詳細檔案",
       inspectorSectionTitle: "節點詳細檔案",
@@ -604,11 +594,6 @@
 
       pingTimeout: "Timeout",
       pingChipTitle: "{name} ({target}) · {val} · Loss {loss}%",
-      pingRegionCn: "CN",
-      pingRegionHk: "HK",
-      pingRegionJp: "JP",
-      pingRegionUs: "US",
-      pingRegionEu: "EU",
 
       inspectorAria: "Node details archive",
       inspectorSectionTitle: "Node Details",
@@ -821,11 +806,6 @@
 
       pingTimeout: "タイムアウト",
       pingChipTitle: "{name} ({target}) · {val} · ロス {loss}%",
-      pingRegionCn: "CN",
-      pingRegionHk: "HK",
-      pingRegionJp: "JP",
-      pingRegionUs: "US",
-      pingRegionEu: "EU",
 
       inspectorAria: "ノード詳細アーカイブ",
       inspectorSectionTitle: "ノード詳細",
@@ -1062,20 +1042,19 @@
     );
   }
 
-  const DEFAULT_PING_REGION_KEYS = {
-    中国: "pingRegionCn",
-    香港: "pingRegionHk",
-    日本: "pingRegionJp",
-    美国: "pingRegionUs",
-    欧洲: "pingRegionEu",
+  const DEFAULT_PING_REGION_LABELS = {
+    中国: "CN",
+    香港: "HK",
+    日本: "JP",
+    美国: "US",
+    欧洲: "EU",
   };
 
   function localizePingName(rawName) {
     if (typeof rawName !== "string") return "";
-    const key = Object.prototype.hasOwnProperty.call(DEFAULT_PING_REGION_KEYS, rawName)
-      ? DEFAULT_PING_REGION_KEYS[rawName]
-      : null;
-    return key ? t(key) : rawName;
+    return Object.prototype.hasOwnProperty.call(DEFAULT_PING_REGION_LABELS, rawName)
+      ? DEFAULT_PING_REGION_LABELS[rawName]
+      : rawName;
   }
 
   function applyDocumentI18n(root) {

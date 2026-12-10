@@ -699,19 +699,13 @@ test("i18n local preferences support system default, manual overrides, and local
   assert.equal(restrictedSandbox.PRTS_I18N.getThemePreference(), "daylight");
   assert.equal(restrictedSandbox.PRTS_I18N.getResolvedTheme(), "daylight");
 
-  // Default 5 ping regions localize across all 4 locales while custom labels stay untouched
-  const pingExpectations = [
-    ["zh-CN", ["中国", "香港", "日本", "美国", "欧洲"]],
-    ["zh-TW", ["中國", "香港", "日本", "美國", "歐洲"]],
-    ["en", ["CN", "HK", "JP", "US", "EU"]],
-    ["ja", ["CN", "HK", "JP", "US", "EU"]],
-  ];
-  for (const [loc, expectedLabels] of pingExpectations) {
+  // Default 5 ping regions unify to CN/HK/JP/US/EU across all 4 locales while custom labels stay untouched
+  for (const loc of ["zh-CN", "zh-TW", "en", "ja"]) {
     lightEnv.i18n.setLocalePreference(loc);
     const actual = ["中国", "香港", "日本", "美国", "欧洲"].map((raw) =>
       lightEnv.i18n.localizePingName(raw)
     );
-    assert.deepEqual(actual, expectedLabels, `localizePingName for ${loc}`);
+    assert.deepEqual(actual, ["CN", "HK", "JP", "US", "EU"], `localizePingName for ${loc}`);
     assert.equal(lightEnv.i18n.localizePingName("Cloudflare"), "Cloudflare");
     assert.equal(lightEnv.i18n.localizePingName("电信"), "电信");
   }
@@ -743,14 +737,7 @@ test("i18n dictionaries have full 4-locale parity and exact HTML/JS key coverage
 
   const html = fs.readFileSync(path.join(PANEL_ROOT, "public", "index.html"), "utf8");
   const appJs = fs.readFileSync(path.join(PANEL_ROOT, "public", "app.js"), "utf8");
-  const usedKeys = new Set([
-    "pageTitle",
-    "pingRegionCn",
-    "pingRegionHk",
-    "pingRegionJp",
-    "pingRegionUs",
-    "pingRegionEu",
-  ]);
+  const usedKeys = new Set(["pageTitle"]);
 
   for (const match of html.matchAll(/data-i18n(?:-[a-z-]+)?="([^"]+)"/g)) {
     const key = match[1];
