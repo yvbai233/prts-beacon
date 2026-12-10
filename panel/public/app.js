@@ -1,8 +1,9 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "2.1.1";
+  const APP_VERSION = "2.2.0";
   const UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000;
+  const RANGE_CACHE_TTL_MS = 30 * 1000;
   const OFFLINE_THRESHOLD_MS = 20000;
   const MAX_HISTORY = 60;
   const HEARTBEAT_MS = 25000;
@@ -39,6 +40,10 @@
     rowMap: new Map(),
     renderedGroupKeys: "",
     selectedId: null,
+    chartRange: "5m",
+    rangeHistoryCache: new Map(),
+    rangeInFlightKeys: new Set(),
+    rangeSwapTimer: null,
     inspectorHistoryPushed: false,
     pendingHistoryBack: 0,
     inspectorAnimToken: 0,
@@ -160,6 +165,8 @@
     chartNetwork: document.getElementById("chart-network"),
     chartPing: document.getElementById("chart-ping"),
     chartPingLegend: document.getElementById("chart-ping-legend"),
+    chartRangeTabs: document.getElementById("chart-range-tabs"),
+    chartsGrid: typeof document.querySelector === "function" ? document.querySelector(".charts-grid") : null,
     inspSpecs: document.getElementById("insp-specs"),
   };
 
@@ -779,6 +786,9 @@
       els.mobileBackdrop.classList.remove("is-open", "is-closing");
       els.mobileBackdrop.hidden = true;
     }
+    if (els.chartsGrid && els.chartsGrid.classList) {
+      els.chartsGrid.classList.remove("is-range-loading", "is-range-swapping");
+    }
     if (typeof document !== "undefined" && document.body && document.body.classList) {
       document.body.classList.remove("has-mobile-sheet");
     }
@@ -1222,6 +1232,7 @@
     if (!token) return;
     state.viewToken = token;
     localStorage.setItem("pulse_view_token", token);
+    state.rangeHistoryCache.clear();
     els.viewTokenInput.value = "";
     showAuthPrompt(false);
     state.wsFailCount = 0;
@@ -1791,6 +1802,9 @@
         triggerInspectorContentSwap();
       }
     }
+    if (state.chartRange !== "5m") {
+      fetchNodeRangeHistory(id, state.chartRange);
+    }
   }
 
   function closeInspector(opts = {}) {
@@ -1971,9 +1985,21 @@
       return;
     }
 
-    svg += `<text x="8" y="12" fill="var(--ink-60)" font-size="10" font-family="var(--font-mono)">MAX // ${escapeHtml(
+    svg += `<text x="8" y="12" fill="var(--ink-35)" font-size="9.5" font-family="var(--font-mono)">${escapeHtml(
       formatLabel(maxVal)
     )}</text>`;
+
+    if (Array.isArray(options.peakSpans) && options.peakSpans.length > 0) {
+      const spansHtml = options.peakSpans
+        .map(
+          (sp) =>
+            `<tspan fill="${escapeHtml(sp.color || "var(--ink-60)")}">${escapeHtml(
+              sp.text
+            )}</tspan>`
+        )
+        .join("");
+      svg += `<text x="${w - 8}" y="12" text-anchor="end" font-size="9.5" font-family="var(--font-mono)">${spansHtml}</text>`;
+    }
 
     const markerStep = Math.max(1, Math.floor(series.length / 10));
 
@@ -2021,6 +2047,172 @@
     svgEl.innerHTML = svg;
   }
 
+  function computeLocalPeaks(series) {
+    let cpu = 0;
+    let memPct = 0;
+    let rxRate = 0;
+    let txRate = 0;
+    let bestPing = null;
+
+    for (const pt of series || []) {
+      if (!pt || typeof pt !== "object") continue;
+      const c = Number(pt.cpu_max ?? pt.cpu);
+      const m = Number(pt.mem_max ?? pt.mem_pct);
+      const r = Number(pt.rx_max ?? pt.rx_rate);
+      const tx = Number(pt.tx_max ?? pt.tx_rate);
+      if (Number.isFinite(c) && c > cpu) cpu = c;
+      if (Number.isFinite(m) && m > memPct) memPct = m;
+      if (Number.isFinite(r) && r > rxRate) rxRate = r;
+      if (Number.isFinite(tx) && tx > txRate) txRate = tx;
+
+      const pMap = pt.pings_max || pt.pings;
+      if (pMap && typeof pMap === "object") {
+        for (const [name, raw] of Object.entries(pMap)) {
+          if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0 && raw <= 30000) {
+            if (!bestPing || raw > bestPing.rtt_ms) {
+              bestPing = { name, rtt_ms: raw };
+            }
+          }
+        }
+      }
+    }
+
+    return { cpu, mem_pct: memPct, rx_rate: rxRate, tx_rate: txRate, ping: bestPing };
+  }
+
+  function clearNodeRangeCache(nodeId) {
+    if (!nodeId) return;
+    const prefix = `${nodeId}:`;
+    for (const key of Array.from(state.rangeHistoryCache.keys())) {
+      if (key.startsWith(prefix)) {
+        state.rangeHistoryCache.delete(key);
+      }
+    }
+  }
+
+  function syncChartRangeButtons() {
+    if (!els.chartRangeTabs) return;
+    const btns =
+      typeof els.chartRangeTabs.querySelectorAll === "function"
+        ? els.chartRangeTabs.querySelectorAll("[data-range]")
+        : els.chartRangeTabs.children || [];
+    for (const btn of btns) {
+      const val = btn.getAttribute("data-range");
+      btn.setAttribute("aria-pressed", val === state.chartRange ? "true" : "false");
+    }
+  }
+
+  function triggerChartsRangeSwap() {
+    if (!els.chartsGrid || !els.chartsGrid.classList || prefersReducedMotion()) return;
+    if (state.rangeSwapTimer) {
+      clearTimeout(state.rangeSwapTimer);
+      state.rangeSwapTimer = null;
+    }
+    els.chartsGrid.classList.remove("is-range-swapping");
+    void els.chartsGrid.offsetWidth;
+    els.chartsGrid.classList.add("is-range-swapping");
+    state.rangeSwapTimer = setTimeout(() => {
+      state.rangeSwapTimer = null;
+      if (els.chartsGrid && els.chartsGrid.classList) {
+        els.chartsGrid.classList.remove("is-range-swapping");
+      }
+    }, 220);
+  }
+
+  async function fetchNodeRangeHistory(nodeId, range, opts = {}) {
+    if (!nodeId || !range || range === "5m" || typeof fetch !== "function") return;
+    const cacheKey = `${nodeId}:${range}`;
+    const existing = state.rangeHistoryCache.get(cacheKey);
+    const now = Date.now();
+    if (
+      !opts.force &&
+      existing &&
+      !existing.error &&
+      now - existing.fetchedAt < RANGE_CACHE_TTL_MS
+    ) {
+      return;
+    }
+    if (state.rangeInFlightKeys.has(cacheKey)) return;
+
+    state.rangeInFlightKeys.add(cacheKey);
+    if ((!existing || existing.error) && els.chartsGrid && els.chartsGrid.classList) {
+      els.chartsGrid.classList.add("is-range-loading");
+    }
+
+    let skipRerender = false;
+    try {
+      const headers = {};
+      if (state.viewToken) {
+        headers.Authorization = `Bearer ${state.viewToken}`;
+      }
+      const res = await fetch(
+        `/api/nodes/${encodeURIComponent(nodeId)}/history?range=${encodeURIComponent(range)}`,
+        { headers }
+      );
+      if (res.status === 401) {
+        state.rangeHistoryCache.set(cacheKey, {
+          points: null,
+          peaks: null,
+          fetchedAt: Date.now(),
+          error: true,
+          authError: true,
+        });
+        skipRerender = true;
+        showAuthPrompt(true);
+        return;
+      }
+      if (!res.ok) {
+        const retryWait = Date.now() - RANGE_CACHE_TTL_MS + 10000;
+        if (existing && !existing.error) {
+          existing.fetchedAt = retryWait;
+        } else {
+          state.rangeHistoryCache.set(cacheKey, {
+            points: null,
+            peaks: null,
+            fetchedAt: retryWait,
+            error: true,
+          });
+        }
+        return;
+      }
+      const data = await res.json();
+      const points = Array.isArray(data.points) ? data.points : [];
+      const peaks = data.peaks || computeLocalPeaks(points);
+      state.rangeHistoryCache.set(cacheKey, {
+        points,
+        peaks,
+        fetchedAt: Date.now(),
+        error: false,
+      });
+    } catch {
+      const retryWait = Date.now() - RANGE_CACHE_TTL_MS + 10000;
+      if (existing && !existing.error) {
+        existing.fetchedAt = retryWait;
+      } else {
+        state.rangeHistoryCache.set(cacheKey, {
+          points: null,
+          peaks: null,
+          fetchedAt: retryWait,
+          error: true,
+        });
+      }
+    } finally {
+      state.rangeInFlightKeys.delete(cacheKey);
+      if (els.chartsGrid && els.chartsGrid.classList) {
+        const stillLoadingSelected =
+          state.chartRange !== "5m" &&
+          state.selectedId &&
+          state.rangeInFlightKeys.has(`${state.selectedId}:${state.chartRange}`);
+        if (!stillLoadingSelected) {
+          els.chartsGrid.classList.remove("is-range-loading");
+        }
+      }
+      if (!skipRerender && state.selectedId === nodeId && state.chartRange === range) {
+        renderInspector();
+      }
+    }
+  }
+
   function renderInspector() {
     const node = state.selectedId ? state.nodes.get(state.selectedId) : null;
     if (!node) {
@@ -2032,6 +2224,7 @@
     els.inspector.hidden = false;
     els.workspace.classList.add("has-inspector");
     syncMobileSheetState();
+    syncChartRangeButtons();
 
     const online = isOnline(node);
     els.inspDot.className = `status-diamond ${online ? "" : "offline"}`;
@@ -2043,7 +2236,40 @@
         : t("nodeOfflineMeta", { ago: formatAgo(node.last_seen) })
     }`;
 
-    const series = state.history.get(node.id) || [];
+    const liveSeries = state.history.get(node.id) || [];
+    let series = liveSeries;
+    let peaks = null;
+    let rangeEmptyText = "";
+
+    if (state.chartRange !== "5m") {
+      const cacheKey = `${node.id}:${state.chartRange}`;
+      const cached = state.rangeHistoryCache.get(cacheKey);
+      if (cached && !cached.error && Array.isArray(cached.points)) {
+        series = cached.points;
+        peaks = cached.peaks || computeLocalPeaks(series);
+        if (series.length === 0) {
+          rangeEmptyText = t("chartRangeEmpty");
+        }
+        if (Date.now() - cached.fetchedAt >= RANGE_CACHE_TTL_MS) {
+          fetchNodeRangeHistory(node.id, state.chartRange);
+        }
+      } else if (cached && cached.error) {
+        series = liveSeries;
+        peaks = computeLocalPeaks(liveSeries);
+        if (!cached.authError && Date.now() - cached.fetchedAt >= RANGE_CACHE_TTL_MS) {
+          fetchNodeRangeHistory(node.id, state.chartRange);
+        }
+      } else {
+        series = [];
+        peaks = { cpu: 0, mem_pct: 0, rx_rate: 0, tx_rate: 0, ping: null };
+        rangeEmptyText = t("chartLoading");
+        fetchNodeRangeHistory(node.id, state.chartRange);
+      }
+    } else {
+      peaks = computeLocalPeaks(liveSeries);
+    }
+
+    const peakLabel = t("chartPeakLabel");
     renderMultiLineChart(
       els.chartCompute,
       series,
@@ -2052,7 +2278,16 @@
         { color: "var(--orange)", get: (p) => p.mem_pct },
       ],
       100,
-      (v) => `${v}%`
+      (v) => `${v}%`,
+      {
+        ...(rangeEmptyText ? { emptyText: rangeEmptyText } : {}),
+        peakSpans: [
+          { text: `${peakLabel} `, color: "var(--ink-60)" },
+          { text: `CPU ${peaks.cpu.toFixed(1)}%`, color: "var(--cyan)" },
+          { text: " · ", color: "var(--ink-35)" },
+          { text: `MEM ${peaks.mem_pct.toFixed(1)}%`, color: "var(--orange)" },
+        ],
+      }
     );
 
     const maxRate = Math.max(
@@ -2067,7 +2302,16 @@
         { color: "var(--rhodes-blue)", get: (p) => p.tx_rate },
       ],
       maxRate,
-      (v) => formatRate(v)
+      (v) => formatRate(v),
+      {
+        ...(rangeEmptyText ? { emptyText: rangeEmptyText } : {}),
+        peakSpans: [
+          { text: `${peakLabel} `, color: "var(--ink-60)" },
+          { text: `↓ ${formatRate(peaks.rx_rate)}`, color: "var(--cyan)" },
+          { text: " · ", color: "var(--ink-35)" },
+          { text: `↑ ${formatRate(peaks.tx_rate)}`, color: "var(--rhodes-blue)" },
+        ],
+      }
     );
 
     const pingTargets = [];
@@ -2131,13 +2375,30 @@
       },
     }));
 
+    const pingPeakIdx = peaks.ping ? pingTargets.indexOf(peaks.ping.name) : -1;
+    const pingPeakColor =
+      pingPeakIdx >= 0 ? PING_COLORS[pingPeakIdx % PING_COLORS.length] : "var(--ink-100)";
+    const pingPeakSpans = [
+      { text: `${peakLabel} `, color: "var(--ink-60)" },
+      peaks.ping
+        ? {
+            text: `${localizePingName(peaks.ping.name)} ${formatPingMs(peaks.ping.rtt_ms)}`,
+            color: pingPeakColor,
+          }
+        : { text: "--", color: "var(--ink-35)" },
+    ];
+
     renderMultiLineChart(
       els.chartPing,
       series,
       pingLines,
       maxRtt,
       (v) => `${Math.round(v)} ms`,
-      { area: false, emptyText: t("pingEmptyChart") }
+      {
+        area: false,
+        emptyText: rangeEmptyText || t("pingEmptyChart"),
+        peakSpans: pingPeakSpans,
+      }
     );
 
     const memPct = node.mem.total > 0 ? ((node.mem.used / node.mem.total) * 100).toFixed(1) : "0.0";
@@ -2210,6 +2471,27 @@
   els.inspClose.addEventListener("click", () => {
     closeInspector();
   });
+
+  if (els.chartRangeTabs) {
+    els.chartRangeTabs.addEventListener("click", (e) => {
+      const btn =
+        e.target && typeof e.target.closest === "function"
+          ? e.target.closest("[data-range]")
+          : null;
+      if (!btn) return;
+      const nextRange = btn.getAttribute("data-range");
+      if (!nextRange || nextRange === state.chartRange) return;
+      state.chartRange = nextRange;
+      syncChartRangeButtons();
+      if (nextRange === "5m" && els.chartsGrid && els.chartsGrid.classList) {
+        els.chartsGrid.classList.remove("is-range-loading");
+      }
+      triggerChartsRangeSwap();
+      if (state.selectedId) {
+        renderInspector();
+      }
+    });
+  }
 
   if (els.mobileBackdrop) {
     els.mobileBackdrop.addEventListener("click", () => {
@@ -2411,6 +2693,7 @@
       }
       state.nodes.delete(state.selectedId);
       state.history.delete(state.selectedId);
+      clearNodeRangeCache(state.selectedId);
       closeInspector();
     } catch {
       setRemoveError("removeNetworkError");
@@ -2593,6 +2876,7 @@
         } else if (msg.type === "remove") {
           state.nodes.delete(msg.id);
           state.history.delete(msg.id);
+          clearNodeRangeCache(msg.id);
           if (state.selectedId === msg.id) {
             closeInspector();
           } else {

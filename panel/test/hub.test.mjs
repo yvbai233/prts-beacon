@@ -5,7 +5,11 @@ import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import {
+  computeHistoryPeaks,
+  downsampleHistoryPoints,
   isValidNodeId,
+  mergeHistoryBuckets,
+  parseHistoryRange,
   timingSafeEqual,
   validateProbePayload,
 } from "../src/types.ts";
@@ -854,4 +858,111 @@ test("panel transition animations include View Transitions, fallback fade, GPU b
 
   // Zero hardcoded CJK characters in app.js (all UI strings must come from i18n.js)
   assert.doesNotMatch(appJs, /[\u4e00-\u9fff\u3040-\u30ff]/);
+});
+
+test("history helpers parse ranges, downsample buckets with true peaks, and merge persisted/live data", () => {
+  assert.equal(parseHistoryRange("5m"), "5m");
+  assert.equal(parseHistoryRange(" 24H "), "24h");
+  assert.equal(parseHistoryRange("1h"), "1h");
+  assert.equal(parseHistoryRange("6h"), "6h");
+  assert.equal(parseHistoryRange("7d"), null);
+  assert.equal(parseHistoryRange(null), null);
+
+  const bucketA = 1_700_000_100_000;
+  const bucketB = bucketA + 60_000;
+  const raw = [
+    {
+      ts: bucketA + 5_000,
+      cpu: 10,
+      mem_pct: 40,
+      rx_rate: 1000,
+      tx_rate: 500,
+      pings: { 中国: 20, 日本: null },
+    },
+    {
+      ts: bucketA + 25_000,
+      cpu: 50,
+      mem_pct: 60,
+      rx_rate: 5000,
+      tx_rate: 1500,
+      pings: { 中国: 80, 日本: null },
+    },
+    {
+      ts: bucketB + 5_000,
+      cpu: 30,
+      mem_pct: 50,
+      rx_rate: 2000,
+      tx_rate: 3000,
+      pings: { 中国: 30, 香港: 120 },
+    },
+  ];
+
+  // Raw peaks across 5s points
+  const rawPeaks = computeHistoryPeaks(raw);
+  assert.equal(rawPeaks.cpu, 50);
+  assert.equal(rawPeaks.mem_pct, 60);
+  assert.equal(rawPeaks.rx_rate, 5000);
+  assert.equal(rawPeaks.tx_rate, 3000);
+  assert.deepEqual(rawPeaks.ping, { name: "香港", rtt_ms: 120 });
+
+  // 1-minute downsample preserves averages AND true intra-bucket peaks
+  const oneMin = downsampleHistoryPoints(raw, 60_000);
+  assert.equal(oneMin.length, 2);
+  assert.equal(oneMin[0].cpu, 30);
+  assert.equal(oneMin[0].cpu_max, 50);
+  assert.equal(oneMin[0].mem_pct, 50);
+  assert.equal(oneMin[0].mem_max, 60);
+  assert.equal(oneMin[0].rx_rate, 3000);
+  assert.equal(oneMin[0].rx_max, 5000);
+  assert.equal(oneMin[0].pings["中国"], 50);
+  assert.equal(oneMin[0].pings_max["中国"], 80);
+  // Target with only null timeouts stays null
+  assert.equal(oneMin[0].pings["日本"], null);
+  assert.equal(oneMin[0].pings_max["日本"], null);
+
+  // Downsample again to 5-minute bucket -> peaks must still reflect original 5s spikes (not averaged down!)
+  const fiveMin = downsampleHistoryPoints(oneMin, 300_000);
+  assert.equal(fiveMin.length, 1);
+  assert.equal(fiveMin[0].cpu, 30);
+  assert.equal(fiveMin[0].cpu_max, 50);
+  assert.equal(fiveMin[0].rx_max, 5000);
+  assert.equal(fiveMin[0].tx_max, 3000);
+  assert.deepEqual(computeHistoryPeaks(fiveMin), {
+    cpu: 50,
+    mem_pct: 60,
+    rx_rate: 5000,
+    tx_rate: 3000,
+    ping: { name: "香港", rtt_ms: 120 },
+  });
+
+  // Merge persisted 1m buckets with newer live samples & enforce cutoffTs
+  const olderPersisted = [
+    { ts: oneMin[0].ts - 120_000, cpu: 99, mem_pct: 99, rx_rate: 9, tx_rate: 9, cpu_max: 99, mem_max: 99, rx_max: 9, tx_max: 9 },
+    oneMin[0],
+  ];
+  const merged = mergeHistoryBuckets(olderPersisted, [raw[2]], oneMin[0].ts, 60_000);
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].ts, oneMin[0].ts);
+  assert.equal(merged[1].ts, oneMin[1].ts);
+});
+
+test("DO history persistence is additive and inspector range controls wire cleanly", () => {
+  const wrangler = fs.readFileSync(path.join(PANEL_ROOT, "wrangler.toml"), "utf8");
+  const hubTs = fs.readFileSync(path.join(PANEL_ROOT, "src", "hub.ts"), "utf8");
+  const indexTs = fs.readFileSync(path.join(PANEL_ROOT, "src", "index.ts"), "utf8");
+  const html = fs.readFileSync(path.join(PANEL_ROOT, "public", "index.html"), "utf8");
+  const appJs = fs.readFileSync(path.join(PANEL_ROOT, "public", "app.js"), "utf8");
+
+  assert.match(wrangler, /\[\[migrations\]\][\s\S]*tag\s*=\s*"v1"/);
+  assert.match(hubTs, /CREATE TABLE IF NOT EXISTS history_buckets/);
+  assert.doesNotMatch(hubTs, /DROP TABLE/i);
+  assert.match(indexTs, /\/api\/nodes\/[\s\S]*\/history/);
+  assert.match(indexTs, /DO_UPGRADING/);
+
+  assert.match(html, /id="chart-range-tabs"/);
+  for (const r of ["5m", "1h", "6h", "24h"]) {
+    assert.match(html, new RegExp(`data-range="${r}"`));
+  }
+  assert.doesNotMatch(appJs, /MAX \/\//);
+  assert.match(appJs, /peakSpans/);
 });

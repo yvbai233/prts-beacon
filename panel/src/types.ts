@@ -90,6 +90,33 @@ export interface HistoryPoint {
   rx_rate: number;
   tx_rate: number;
   pings?: Record<string, number | null>;
+  cpu_max?: number;
+  mem_max?: number;
+  rx_max?: number;
+  tx_max?: number;
+  pings_max?: Record<string, number | null>;
+}
+
+export type HistoryRange = "5m" | "1h" | "6h" | "24h";
+
+export const VALID_HISTORY_RANGES: readonly HistoryRange[] = ["5m", "1h", "6h", "24h"];
+
+export interface HistoryPeaks {
+  cpu: number;
+  mem_pct: number;
+  rx_rate: number;
+  tx_rate: number;
+  ping: { name: string; rtt_ms: number } | null;
+}
+
+export interface NodeHistoryResponse {
+  id: string;
+  range: HistoryRange;
+  points: HistoryPoint[];
+  peaks: HistoryPeaks;
+  window_ms: number;
+  resolution_ms: number;
+  coverage_ms: number;
 }
 
 export type ServerMessage =
@@ -332,4 +359,247 @@ export function validateProbePayload(raw: unknown): ProbePayload | null {
     },
     ...(pings ? { pings } : {}),
   };
+}
+
+export function parseHistoryRange(raw: string | null | undefined): HistoryRange | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().toLowerCase();
+  return (VALID_HISTORY_RANGES as readonly string[]).includes(trimmed)
+    ? (trimmed as HistoryRange)
+    : null;
+}
+
+function finiteNonNegOrZero(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0;
+}
+
+/**
+ * Compute true peaks across a history series, preferring preserved bucket maximums (`*_max`) when present.
+ */
+export function computeHistoryPeaks(points: HistoryPoint[]): HistoryPeaks {
+  let cpu = 0;
+  let memPct = 0;
+  let rxRate = 0;
+  let txRate = 0;
+  let bestPing: { name: string; rtt_ms: number } | null = null;
+
+  for (const pt of points) {
+    if (!pt || typeof pt !== "object") continue;
+    const ptCpu = finiteNonNegOrZero(pt.cpu_max ?? pt.cpu);
+    const ptMem = finiteNonNegOrZero(pt.mem_max ?? pt.mem_pct);
+    const ptRx = finiteNonNegOrZero(pt.rx_max ?? pt.rx_rate);
+    const ptTx = finiteNonNegOrZero(pt.tx_max ?? pt.tx_rate);
+    if (ptCpu > cpu) cpu = ptCpu;
+    if (ptMem > memPct) memPct = ptMem;
+    if (ptRx > rxRate) rxRate = ptRx;
+    if (ptTx > txRate) txRate = ptTx;
+
+    const pingSource = pt.pings_max ?? pt.pings;
+    if (pingSource && typeof pingSource === "object") {
+      for (const [name, rawRtt] of Object.entries(pingSource)) {
+        if (
+          typeof rawRtt === "number" &&
+          Number.isFinite(rawRtt) &&
+          rawRtt >= 0 &&
+          rawRtt <= 30000
+        ) {
+          if (!bestPing || rawRtt > bestPing.rtt_ms) {
+            bestPing = { name, rtt_ms: Number(rawRtt.toFixed(2)) };
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    cpu: Number(cpu.toFixed(2)),
+    mem_pct: Number(memPct.toFixed(2)),
+    rx_rate: Math.round(rxRate),
+    tx_rate: Math.round(txRate),
+    ping: bestPing,
+  };
+}
+
+interface BucketAggregate {
+  bucketTs: number;
+  count: number;
+  cpuSum: number;
+  memSum: number;
+  rxSum: number;
+  txSum: number;
+  cpuMax: number;
+  memMax: number;
+  rxMax: number;
+  txMax: number;
+  pings: Map<string, { sum: number; count: number; max: number; seenNull: boolean }>;
+}
+
+/**
+ * Downsample history points into fixed time buckets while preserving true intra-bucket peaks.
+ */
+export function downsampleHistoryPoints(
+  points: HistoryPoint[],
+  bucketMs: number
+): HistoryPoint[] {
+  if (!Array.isArray(points) || points.length === 0) return [];
+  const stepMs = Math.max(1, Math.floor(bucketMs));
+  const sorted = points
+    .filter((pt) => pt && typeof pt.ts === "number" && Number.isFinite(pt.ts) && pt.ts >= 0)
+    .slice()
+    .sort((a, b) => a.ts - b.ts);
+
+  const buckets = new Map<number, BucketAggregate>();
+  for (const pt of sorted) {
+    const bucketTs = Math.floor(pt.ts / stepMs) * stepMs;
+    let agg = buckets.get(bucketTs);
+    if (!agg) {
+      agg = {
+        bucketTs,
+        count: 0,
+        cpuSum: 0,
+        memSum: 0,
+        rxSum: 0,
+        txSum: 0,
+        cpuMax: 0,
+        memMax: 0,
+        rxMax: 0,
+        txMax: 0,
+        pings: new Map(),
+      };
+      buckets.set(bucketTs, agg);
+    }
+
+    const cpu = finiteNonNegOrZero(pt.cpu);
+    const mem = finiteNonNegOrZero(pt.mem_pct);
+    const rx = finiteNonNegOrZero(pt.rx_rate);
+    const tx = finiteNonNegOrZero(pt.tx_rate);
+    const cpuPeak = finiteNonNegOrZero(pt.cpu_max ?? pt.cpu);
+    const memPeak = finiteNonNegOrZero(pt.mem_max ?? pt.mem_pct);
+    const rxPeak = finiteNonNegOrZero(pt.rx_max ?? pt.rx_rate);
+    const txPeak = finiteNonNegOrZero(pt.tx_max ?? pt.tx_rate);
+
+    agg.count += 1;
+    agg.cpuSum += cpu;
+    agg.memSum += mem;
+    agg.rxSum += rx;
+    agg.txSum += tx;
+    if (cpuPeak > agg.cpuMax) agg.cpuMax = cpuPeak;
+    if (memPeak > agg.memMax) agg.memMax = memPeak;
+    if (rxPeak > agg.rxMax) agg.rxMax = rxPeak;
+    if (txPeak > agg.txMax) agg.txMax = txPeak;
+
+    const avgPings = pt.pings;
+    const peakPings = pt.pings_max;
+    if (avgPings || peakPings) {
+      const targetNames = new Set<string>([
+        ...(avgPings ? Object.keys(avgPings) : []),
+        ...(peakPings ? Object.keys(peakPings) : []),
+      ]);
+      for (const name of targetNames) {
+        let entry = agg.pings.get(name);
+        if (!entry) {
+          entry = { sum: 0, count: 0, max: -1, seenNull: false };
+          agg.pings.set(name, entry);
+        }
+        const valAvg = avgPings ? avgPings[name] : undefined;
+        const valPeak = peakPings ? peakPings[name] : undefined;
+        if (typeof valAvg === "number" && Number.isFinite(valAvg) && valAvg >= 0) {
+          entry.sum += valAvg;
+          entry.count += 1;
+          const peakCandidate =
+            typeof valPeak === "number" && Number.isFinite(valPeak) && valPeak >= 0
+              ? valPeak
+              : valAvg;
+          if (peakCandidate > entry.max) entry.max = peakCandidate;
+        } else if (valAvg === null) {
+          entry.seenNull = true;
+          if (typeof valPeak === "number" && Number.isFinite(valPeak) && valPeak >= 0) {
+            if (valPeak > entry.max) entry.max = valPeak;
+          }
+        } else if (typeof valPeak === "number" && Number.isFinite(valPeak) && valPeak >= 0) {
+          entry.sum += valPeak;
+          entry.count += 1;
+          if (valPeak > entry.max) entry.max = valPeak;
+        }
+      }
+    }
+  }
+
+  const result: HistoryPoint[] = [];
+  const orderedKeys = Array.from(buckets.keys()).sort((a, b) => a - b);
+  for (const bucketTs of orderedKeys) {
+    const agg = buckets.get(bucketTs)!;
+    const n = Math.max(1, agg.count);
+    let pingsOut: Record<string, number | null> | undefined;
+    let pingsMaxOut: Record<string, number | null> | undefined;
+
+    if (agg.pings.size > 0) {
+      const avgMap: Record<string, number | null> = {};
+      const maxMap: Record<string, number | null> = {};
+      let hasAvg = false;
+      let hasMax = false;
+      for (const [name, p] of agg.pings.entries()) {
+        if (p.count > 0) {
+          avgMap[name] = Number((p.sum / p.count).toFixed(2));
+          maxMap[name] = Number((p.max >= 0 ? p.max : p.sum / p.count).toFixed(2));
+          hasAvg = true;
+          hasMax = true;
+        } else if (p.seenNull) {
+          avgMap[name] = null;
+          maxMap[name] = p.max >= 0 ? Number(p.max.toFixed(2)) : null;
+          hasAvg = true;
+          hasMax = true;
+        }
+      }
+      if (hasAvg) pingsOut = avgMap;
+      if (hasMax) pingsMaxOut = maxMap;
+    }
+
+    result.push({
+      ts: bucketTs,
+      cpu: Number((agg.cpuSum / n).toFixed(2)),
+      mem_pct: Number((agg.memSum / n).toFixed(2)),
+      rx_rate: Math.round(agg.rxSum / n),
+      tx_rate: Math.round(agg.txSum / n),
+      cpu_max: Number(agg.cpuMax.toFixed(2)),
+      mem_max: Number(agg.memMax.toFixed(2)),
+      rx_max: Math.round(agg.rxMax),
+      tx_max: Math.round(agg.txMax),
+      ...(pingsOut ? { pings: pingsOut } : {}),
+      ...(pingsMaxOut ? { pings_max: pingsMaxOut } : {}),
+    });
+  }
+
+  return result;
+}
+
+/**
+ * Merge persisted 1-minute rollup buckets with live 5s points, keeping everything at or above `cutoffTs`.
+ */
+export function mergeHistoryBuckets(
+  persisted: HistoryPoint[],
+  livePoints: HistoryPoint[],
+  cutoffTs: number,
+  minuteMs = 60_000
+): HistoryPoint[] {
+  const stepMs = Math.max(1, Math.floor(minuteMs));
+  const alignedCutoff = Math.floor(cutoffTs / stepMs) * stepMs;
+  const byBucket = new Map<number, HistoryPoint>();
+
+  for (const pt of persisted) {
+    if (!pt || typeof pt.ts !== "number" || !Number.isFinite(pt.ts)) continue;
+    const bucketTs = Math.floor(pt.ts / stepMs) * stepMs;
+    if (bucketTs < alignedCutoff) continue;
+    byBucket.set(bucketTs, { ...pt, ts: bucketTs });
+  }
+
+  const liveBuckets = downsampleHistoryPoints(livePoints, stepMs);
+  for (const lb of liveBuckets) {
+    if (lb.ts < alignedCutoff) continue;
+    if (!byBucket.has(lb.ts)) {
+      byBucket.set(lb.ts, lb);
+    }
+  }
+
+  return Array.from(byBucket.values()).sort((a, b) => a.ts - b.ts);
 }

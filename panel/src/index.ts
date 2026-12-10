@@ -8,6 +8,7 @@ import {
   type Env,
   type PanelUpdateRecord,
   isValidNodeId,
+  parseHistoryRange,
   timingSafeEqual,
 } from "./types";
 import {
@@ -507,6 +508,55 @@ export default {
           method: "DELETE",
         })
       );
+      return withApiSecurityHeaders(res);
+    }
+
+    if (
+      request.method === "GET" &&
+      path.startsWith("/api/nodes/") &&
+      path.endsWith("/history")
+    ) {
+      const authErr = requireViewAuth(request, env);
+      if (authErr) return authErr;
+
+      const rawSegment = path.slice("/api/nodes/".length, -"/history".length);
+      let decodedId: string;
+      try {
+        decodedId = decodeURIComponent(rawSegment).trim();
+      } catch {
+        return withApiSecurityHeaders(
+          Response.json({ error: "Malformed node id" }, { status: 400 })
+        );
+      }
+      if (!isValidNodeId(decodedId)) {
+        return withApiSecurityHeaders(
+          Response.json({ error: "Invalid node id" }, { status: 400 })
+        );
+      }
+
+      const rangeParam = url.searchParams.get("range") || "5m";
+      const range = parseHistoryRange(rangeParam);
+      if (!range) {
+        return withApiSecurityHeaders(
+          Response.json({ error: "Invalid history range" }, { status: 400 })
+        );
+      }
+
+      const hub = getHubStub(env);
+      const res = await hub.fetch(
+        `https://hub.internal/nodes/${encodeURIComponent(decodedId)}/history?range=${range}`
+      );
+      if (
+        res.status === 404 &&
+        !(res.headers.get("Content-Type") || "").includes("application/json")
+      ) {
+        return withApiSecurityHeaders(
+          Response.json(
+            { error: "History service upgrading, retry shortly", code: "DO_UPGRADING" },
+            { status: 503 }
+          )
+        );
+      }
       return withApiSecurityHeaders(res);
     }
 

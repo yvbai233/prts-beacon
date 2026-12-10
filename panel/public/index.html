@@ -137,7 +137,7 @@
               title="查看面板与探针版本状态及推送更新"
               data-i18n-title="updateBtnTitle"
             >
-              v2.1.1
+              v2.2.0
             </button>
             <button id="token-btn" class="btn btn-ghost" type="button" data-i18n="tokenBtn" hidden>
               设置访问令牌
@@ -266,7 +266,7 @@
         <div class="update-grid">
           <div class="update-card">
             <div class="update-card-label mono" data-i18n="updateCardPanelLabel">PANEL_RUNTIME // 面板版本</div>
-            <div id="update-panel-status" class="update-meta-row mono">当前 v2.1.1 · 检测中...</div>
+            <div id="update-panel-status" class="update-meta-row mono">当前 v2.2.0 · 检测中...</div>
             <div id="update-panel-mode" class="update-mode-row mono" data-i18n="updateModeDetecting">更新模式检测中...</div>
             <div id="update-panel-last" class="update-last-row mono" hidden></div>
             <a
@@ -546,6 +546,16 @@
               <button id="remove-cancel" class="btn btn-ghost btn-sm" type="button" data-i18n="cancelBtn">取消</button>
             </div>
           </form>
+
+          <div class="chart-range-bar">
+            <span class="chart-range-label mono" data-i18n="chartRangeLabel">TIME_WINDOW // 走势区间</span>
+            <div id="chart-range-tabs" class="chart-range-tabs" role="group" aria-label="图表时间区间" data-i18n-aria-label="chartRangeAria">
+              <button class="range-opt mono" type="button" data-range="5m" aria-pressed="true" data-i18n="range5m">5分钟</button>
+              <button class="range-opt mono" type="button" data-range="1h" aria-pressed="false" data-i18n="range1h">1小时</button>
+              <button class="range-opt mono" type="button" data-range="6h" aria-pressed="false" data-i18n="range6h">6小时</button>
+              <button class="range-opt mono" type="button" data-range="24h" aria-pressed="false" data-i18n="range24h">24小时</button>
+            </div>
+          </div>
 
           <div class="charts-grid">
             <div class="chart-panel">
