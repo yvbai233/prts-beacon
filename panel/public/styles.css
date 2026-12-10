@@ -490,9 +490,9 @@ body {
   font-weight: 600;
   color: var(--ink-100);
   letter-spacing: -0.02em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 .agg-sub {
@@ -2368,6 +2368,12 @@ html:where([data-theme="daylight"]),
   .agg-cell {
     padding: 10px 12px;
     border-bottom: 1px solid var(--border-steel);
+  }
+
+  .agg-value,
+  :where([data-theme="daylight"]) .agg-value {
+    font-size: 14px;
+    line-height: 1.4;
   }
 
   .agg-cell:nth-child(2n) {

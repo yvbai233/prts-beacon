@@ -1034,11 +1034,12 @@
     const totalRx = all.reduce((sum, n) => sum + (n.net?.rx_total || 0), 0);
     const totalTx = all.reduce((sum, n) => sum + (n.net?.tx_total || 0), 0);
 
+    const nb = (s) => String(s).replace(/ /g, "\u00A0");
     els.aggNodes.textContent = `${online.length} / ${all.length}`;
     els.aggCpu.textContent = `${avgCpu.toFixed(1)}%`;
-    els.aggMem.textContent = `${formatBytes(memUsed)} / ${formatBytes(memTotal)}`;
-    els.aggNet.textContent = `↓ ${formatRate(rxRate)} · ↑ ${formatRate(txRate)}`;
-    els.aggTraffic.textContent = `↓ ${formatBytes(totalRx)} / ↑ ${formatBytes(totalTx)}`;
+    els.aggMem.textContent = `${nb(formatBytes(memUsed))} / ${nb(formatBytes(memTotal))}`;
+    els.aggNet.textContent = `↓\u00A0${nb(formatRate(rxRate))} · ↑\u00A0${nb(formatRate(txRate))}`;
+    els.aggTraffic.textContent = `↓\u00A0${nb(formatBytes(totalRx))} / ↑\u00A0${nb(formatBytes(totalTx))}`;
     els.aggTrafficSum.textContent = t("aggTrafficCombined", {
       total: formatBytes(totalRx + totalTx),
     });
