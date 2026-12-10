@@ -5,13 +5,9 @@ import {
   performWorkerSelfUpdate,
 } from "./self-update";
 import {
-  DEFAULT_THEME,
-  THEME_META_COLORS,
   type Env,
   type PanelUpdateRecord,
-  type UiTheme,
   isValidNodeId,
-  normalizeTheme,
   timingSafeEqual,
 } from "./types";
 import {
@@ -100,21 +96,6 @@ function extractWsToken(request: Request): string | null {
 function getHubStub(env: Env): DurableObjectStub<MonitorHub> {
   const id = env.MONITOR_HUB.idFromName("global");
   return env.MONITOR_HUB.get(id);
-}
-
-async function getSavedTheme(env: Env): Promise<UiTheme> {
-  try {
-    const hub = getHubStub(env);
-    const res = await hub.fetch("https://hub.internal/theme");
-    if (!res.ok) {
-      await res.body?.cancel();
-      return DEFAULT_THEME;
-    }
-    const data = (await res.json().catch(() => null)) as { theme?: unknown } | null;
-    return normalizeTheme(data?.theme);
-  } catch {
-    return DEFAULT_THEME;
-  }
 }
 
 function unauthorized(message = "Unauthorized"): Response {
@@ -529,68 +510,6 @@ export default {
       return withApiSecurityHeaders(res);
     }
 
-    if (request.method === "GET" && path === "/api/theme") {
-      const authErr = requireViewAuth(request, env);
-      if (authErr) return authErr;
-
-      const hub = getHubStub(env);
-      const res = await hub.fetch("https://hub.internal/theme");
-      if (res.status === 404) {
-        await res.body?.cancel();
-        return withApiSecurityHeaders(
-          Response.json({ ok: true, theme: DEFAULT_THEME })
-        );
-      }
-      return withApiSecurityHeaders(res);
-    }
-
-    if ((request.method === "PUT" || request.method === "POST") && path === "/api/theme") {
-      const origin = request.headers.get("Origin");
-      if (origin && origin !== url.origin) {
-        return withApiSecurityHeaders(
-          Response.json(
-            { error: "Cross-origin theme change forbidden" },
-            { status: 403 }
-          )
-        );
-      }
-
-      const authErr = requireViewAuth(request, env);
-      if (authErr) return authErr;
-
-      if (!request.headers.get("Content-Type")?.toLowerCase().includes("application/json")) {
-        return withApiSecurityHeaders(
-          Response.json({ error: "Expected application/json body" }, { status: 415 })
-        );
-      }
-
-      const contentLength = Number(request.headers.get("Content-Length") || 0);
-      if (Number.isFinite(contentLength) && contentLength > 1024) {
-        return withApiSecurityHeaders(
-          Response.json({ error: "Payload too large" }, { status: 413 })
-        );
-      }
-
-      const hub = getHubStub(env);
-      const res = await hub.fetch(
-        new Request("https://hub.internal/theme", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: request.body,
-        })
-      );
-      if (res.status === 404) {
-        await res.body?.cancel();
-        return withApiSecurityHeaders(
-          Response.json(
-            { error: "Panel backend is still updating; retry shortly" },
-            { status: 503 }
-          )
-        );
-      }
-      return withApiSecurityHeaders(res);
-    }
-
     if (request.method === "GET" && path === "/api/nodes") {
       const authErr = requireViewAuth(request, env);
       if (authErr) return authErr;
@@ -624,75 +543,10 @@ export default {
       return withApiSecurityHeaders(res);
     }
 
-    if (
-      (request.method === "GET" || request.method === "HEAD") &&
-      (path === "/" || path === "/index.html")
-    ) {
-      const assetReq = new Request(new URL("/", url.origin), {
-        method: "GET",
-      });
-      const [initialAssetRes, savedTheme] = await Promise.all([
-        env.ASSETS.fetch(assetReq),
-        getSavedTheme(env),
-      ]);
-      let assetRes = initialAssetRes;
-      if (assetRes.status === 404) {
-        await assetRes.body?.cancel();
-        assetRes = await env.ASSETS.fetch(
-          new Request(new URL("/index.html", url.origin), { method: "GET" })
-        );
-      }
-
-      const contentType = assetRes.headers.get("Content-Type") || "";
-      if (!assetRes.ok || !contentType.toLowerCase().includes("text/html")) {
-        return withAssetSecurityHeaders(assetRes);
-      }
-
-      if (request.method === "HEAD") {
-        await assetRes.body?.cancel();
-        const headers = new Headers(assetRes.headers);
-        headers.set("Content-Security-Policy", CSP_POLICY);
-        headers.set("X-Content-Type-Options", "nosniff");
-        headers.set("X-Frame-Options", "DENY");
-        headers.set("Referrer-Policy", "no-referrer");
-        headers.set("Cache-Control", "no-store");
-        headers.delete("ETag");
-        headers.delete("Last-Modified");
-        headers.delete("Content-Length");
-        return new Response(null, {
-          status: assetRes.status,
-          statusText: assetRes.statusText,
-          headers,
-        });
-      }
-
-      const rewritten = new HTMLRewriter()
-        .on("html", {
-          element(el) {
-            el.setAttribute("data-theme", savedTheme);
-          },
-        })
-        .on('meta[name="theme-color"]', {
-          element(el) {
-            el.setAttribute("content", THEME_META_COLORS[savedTheme]);
-          },
-        })
-        .transform(assetRes);
-
-      const headers = new Headers(rewritten.headers);
-      headers.set("Content-Security-Policy", CSP_POLICY);
-      headers.set("X-Content-Type-Options", "nosniff");
-      headers.set("X-Frame-Options", "DENY");
-      headers.set("Referrer-Policy", "no-referrer");
-      headers.set("Cache-Control", "no-store");
-      headers.delete("ETag");
-      headers.delete("Last-Modified");
-      headers.delete("Content-Length");
-      return new Response(rewritten.body, {
-        status: rewritten.status,
-        statusText: rewritten.statusText,
-        headers,
-      });
+    if (path.startsWith("/api/")) {
+      return withApiSecurityHeaders(
+        Response.json({ error: "Not found" }, { status: 404 })
+      );
     }
 
     const assetRes = await env.ASSETS.fetch(request);

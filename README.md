@@ -6,16 +6,16 @@
 ![Rust](https://img.shields.io/badge/Probe-Rust%20musl%20Static-f97316?style=flat-square)
 ![Cloudflare Workers](https://img.shields.io/badge/Panel-Cloudflare%20Workers-f38020?style=flat-square)
 
-**简体中文** | [English](README.en.md) | [日本語](README.ja.md)
+**简体中文** | [繁體中文](README.zh-TW.md) | [English](README.en.md) | [日本語](README.ja.md)
 
-面向低占用 Linux / Alpine / 容器节点与 **Cloudflare Workers** 无服务器架构的实时服务器监控套件——探针无外部运行时依赖，面板无需自备服务器或外置数据库，Cloudflare 免费版即可稳定运行。
+轻量、通用的跨发行版 **Linux 服务器与容器**实时监控套件，搭配 **Cloudflare Workers** 无服务器面板——单二进制探针开箱即用、零外部运行时依赖，适配任意主流 Linux（物理机、VPS、虚拟机及 Docker / Podman / LXC 容器）；面板无需自备服务器或外置数据库，Cloudflare 免费版即可稳定运行。
 
 ### 核心特性
 
-- **极轻静态 Rust 探针（`probe/`）**：基于 `musl` 纯静态编译（`x86_64` ~1.8 MB / `aarch64` ~1.5 MB），无 Tokio / serde 依赖，常驻内存仅约 **2–4 MB**；支持 `cgroup v2` 自动识别容器 CPU/内存真实配额。
+- **全发行版通用的极轻静态 Rust 探针（`probe/`）**：基于 `musl` 纯静态编译（`x86_64` ~1.8 MB / `aarch64` ~1.5 MB），不依赖宿主机 `glibc` 版本与任何外部运行时，可直接运行于 Debian / Ubuntu / RHEL / CentOS / Rocky / Alma / Arch / Alpine 等几乎所有 Linux 发行版及精简容器；无 Tokio / serde 依赖，常驻内存仅约 **2–4 MB**，并支持 `cgroup v2` 自动识别容器 CPU/内存真实配额。
 - **零成本 Cloudflare 无服务器面板（`panel/`）**：由 **Cloudflare Workers + Static Assets + 单一 SQLite Durable Object (`MonitorHub`) + WebSocket Hibernation API** 驱动，Free Plan 即可承载多台节点实时刷新与 60 点历史趋势。
-- **标准 ICMP `ping` 多线延迟与丢包监测**：独立后台线程并发执行系统 `ping`（兼容 Alpine BusyBox 与 Debian/Ubuntu `iputils`），默认监测中国、香港、日本、美国、欧洲 5 地，最近 20 次滑动窗口统计丢包率。
-- **双主题切换与云端跨设备记忆**：内置 **PRTS 暗夜（`prts`）** 战术工业风与 **精密白昼（`daylight`）** 仪器控制台两套完整主题；选中状态保存在服务端 Durable Object SQLite 中，由 `HTMLRewriter` 在首屏字节流零闪烁注入并通过 WebSocket 跨端实时联动（**不写 Cookie 或 `localStorage`，换设备直接同步**）。
+- **标准 ICMP `ping` 多线延迟与丢包监测**：独立后台线程并发执行系统 `ping`（自动兼容主流 `iputils` 与 `BusyBox` 实现），默认监测中国、香港、日本、美国、欧洲 5 地，最近 20 次滑动窗口统计丢包率。
+- **四语界面与设备自适应双主题**：内置 **简体中文 / 繁體中文 / English / 日本語** 四套完整界面语言，自动跟随浏览器与操作系统语言设置；内置 **PRTS 暗夜** 战术工业风与 **精密白昼** 仪器控制台双主题，通过 CSS `prefers-color-scheme` 零闪烁自动跟随设备明暗模式（无需 Cookie、`localStorage` 或服务端 SSR 注入）。
 - **端到端自动更新**：探针每 6 小时后台检测新版并经 SHA-256 校验与 `execv` 同 PID 无缝热重启（也支持从面板一键推送 5 秒内全集群更新）；面板提供 Workers Builds、无 CI 自我热更新与 GitHub Actions 三种自动化方案。
 
 ---
@@ -53,7 +53,7 @@
   --group "default"
 ```
 
-脚本会自动识别 `x86_64` / `aarch64` 架构、**自动检测中国大陆地区并走 GitHub 加速镜像下载（多源自动回退 + ELF/SHA-256 校验）**、清理残留旧进程，并自动接入 **systemd**（Debian/Ubuntu/CentOS/Rocky/Alma）、**OpenRC**（Alpine Linux）或精简容器后台服务。
+脚本会自动识别 `x86_64` / `aarch64` 架构、**自动检测中国大陆地区并走 GitHub 加速镜像下载（多源自动回退 + ELF/SHA-256 校验）**、清理残留旧进程，并自动适配 **systemd**（Debian / Ubuntu / RHEL / CentOS / Rocky / Alma / Arch 等主流发行版）、**OpenRC** 或无 init 容器后台服务。
 
 > **中国大陆服务器拉取脚本提示**：若目标机器直连 `raw.githubusercontent.com` 超时，可直接为脚本地址加上加速前缀（如 `https://gh-proxy.com/https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh`）；进入脚本后会自动检测地区并加速拉取二进制，也可通过 `--gh-proxy <URL|none>`（环境变量 `GH_PROXY`）或 `--cn` / `--no-cn`（环境变量 `CN=true|false`）手动覆盖（同时传入 `--cn --gh-proxy <URL>` 可将该镜像置顶并保留多源回退）。
 
@@ -71,7 +71,7 @@ tail -f /var/log/pulse-probe.log   # OpenRC / 容器查看实时日志
 
 ## 二、Cloudflare 免费额度与上报间隔建议
 
-Cloudflare Workers 免费版每天提供 **`100,000` 次** Worker 请求额度。前端 HTML/CSS/JS 由 Static Assets 托管（仅首页 SSR 注入走一次 Worker，其余静态资源不计入配额）。`MonitorHub` 单实例最多支持 `256` 台节点、每台保留最近 `60` 点历史走势：
+Cloudflare Workers 免费版每天提供 **`100,000` 次** Worker 请求额度。前端 HTML/CSS/JS 全部由 Static Assets 边缘直出，完全不计入 Worker 调用配额。`MonitorHub` 单实例最多支持 `256` 台节点、每台保留最近 `60` 点历史走势：
 
 | `--interval` 上报间隔 | 单节点每日 Worker 请求数 | 免费版建议承载节点数 | 说明 |
 | --- | --- | --- | --- |
@@ -170,7 +170,7 @@ curl -fsS https://status.example.com/api/health
 </details>
 
 <details>
-<summary>探针端：自定义 Ping 目标、离线安装、手动部署、Alpine 环境变量与源码编译</summary>
+<summary>探针端：自定义 Ping 目标、离线安装、手动部署、环境变量脚本与源码编译</summary>
 
 #### 1. 自定义或关闭延迟探测（`--ping`）
 
@@ -226,9 +226,9 @@ chmod 600 /etc/pulse-probe.token
   --interval 5
 ```
 
-#### 4. Alpine Linux / 无 init 容器环境变量部署
+#### 4. 纯环境变量部署（OpenRC / 无 init 容器可选脚本）
 
-[`probe/install-alpine.sh`](probe/install-alpine.sh) 专为 Alpine OpenRC 与精简容器提供环境变量式安装：
+除通用的 [`probe/install.sh`](probe/install.sh) 外，仓库还提供 [`probe/install-alpine.sh`](probe/install-alpine.sh) 供 OpenRC 系统或精简容器通过纯环境变量快速部署：
 
 ```sh
 wget -O install-alpine.sh \
@@ -236,7 +236,7 @@ wget -O install-alpine.sh \
 
 PANEL_URL="https://status.example.com" \
   INGEST_TOKEN="<你的 INGEST_TOKEN>" \
-  NODE_NAME="alpine-01" \
+  NODE_NAME="edge-01" \
   NODE_GROUP="default" \
   sh ./install-alpine.sh
 
@@ -248,12 +248,13 @@ FOREGROUND=1 PANEL_URL="https://status.example.com" \
 #### 5. 本地从源码编译纯静态 `musl` 二进制
 
 ```sh
-apk add --no-cache rust cargo build-base
 cd probe
 ARCH=$(uname -m)
+TARGET="${ARCH}-unknown-linux-musl"
+rustup target add "$TARGET"   # 若使用系统自带 musl 工具链可跳过此行
 RUSTFLAGS="-C target-feature=+crt-static" \
-  cargo build --release --target "${ARCH}-unknown-linux-musl"
-install -m 755 "target/${ARCH}-unknown-linux-musl/release/pulse-probe" /usr/local/bin/pulse-probe
+  cargo build --release --target "$TARGET"
+install -m 755 "target/${TARGET}/release/pulse-probe" /usr/local/bin/pulse-probe
 ```
 
 > 必须显式传 `--target <triple>`（如 `x86_64-unknown-linux-musl`），避免 `RUSTFLAGS="-C target-feature=+crt-static"` 影响 proc-macro 编译。
@@ -272,25 +273,22 @@ install -m 755 "target/${ARCH}-unknown-linux-musl/release/pulse-probe" /usr/loca
   检查 Worker 的 **Variables and Secrets** 里是否已配置 `INGEST_TOKEN` 且与探针传入的 Token 完全一致（注意末尾不要多出引号或换行）。
 - **已下线的服务器如何从列表移除？**
   超过 `20` 秒未上报的节点会标记为离线。点击该行打开右侧「节点详细档案」，点击右上角 **移除节点** 并输入 `INGEST_TOKEN` 即可彻底清理记录。
-- **面板刚发布完更新，点主题切换提示 `HTTP 503`（后端正在切换新版本）？**
-  这是 Cloudflare `wrangler deploy` 更新 Durable Object 时的正常 `deferred` 滚动切换窗口（在线探针持续每 5 秒上报时，旧实例最长约 1–5 分钟完成切换）。几分钟后切换完成即可正常永久保存主题。
 
 ---
 
 ## 六、架构与完整参数 / API 参考
 
 ```text
-[Linux / Alpine / Podman 节点]
+[任意 Linux 服务器 / VPS / 容器节点]
    └─ pulse-probe (静态 musl Rust 二进制 · /proc, cgroup v2, 系统 ping)
          │  HTTPS POST /api/ingest (Bearer INGEST_TOKEN，默认 5s)
          ▼
 [Cloudflare Workers]
-   ├─ SSR HTML (/ & /index.html -> HTMLRewriter 注入云端主题 data-theme)
-   ├─ Static Assets (/styles.css, /app.js -> 边缘 CDN 直出)
-   └─ Durable Object: MonitorHub (SQLite 存储 · 60 点走势 · 主题持久化 · WS Hibernation)
-         ▲  WSS /api/ws (实时快照、5s 增量推送与多端主题同步)
+   ├─ Static Assets (/, /index.html, /styles.css, /i18n.js, /app.js -> 边缘 CDN 直出)
+   └─ Durable Object: MonitorHub (SQLite 存储 · 60 点走势 · WS Hibernation)
+         ▲  WSS /api/ws (实时快照与 5s 增量推送)
          │
-[浏览器仪表盘（PRTS 暗夜 / 精密白昼双主题 · 桌面/移动端自适应）]
+[浏览器仪表盘（简中 / 繁中 / 英 / 日自适应 · 设备明暗双主题 · 桌面/移动端自适应）]
 ```
 
 <details>
@@ -304,16 +302,17 @@ prts-beacon/
 │   └── sync-upstream.yml    # Fork 仓库每日自动同步上游分支（可选）
 ├── panel/
 │   ├── .dev.vars.example    # Cloudflare 一键部署表单 Secret 模板
-│   ├── public/              # index.html / styles.css（双主题）/ app.js / _headers
+│   ├── public/              # index.html / styles.css（设备自适应双主题）/ i18n.js（四语）/ app.js / _headers
 │   ├── scripts/             # blake3.mjs 与 pack-panel-bundle.mjs 发布包打包脚本
-│   ├── src/                 # Worker 路由/SSR (index.ts)、MonitorHub DO (hub.ts)、自更新 (self-update.ts)
+│   ├── src/                 # Worker API 路由 (index.ts)、MonitorHub DO (hub.ts)、自更新 (self-update.ts)
 │   ├── test/                # 单元测试 (hub.test.mjs)
-│   └── wrangler.toml        # Workers、SSR 路由优先级、Cron 与 Durable Object 配置
+│   └── wrangler.toml        # Workers、API 路由优先级、Cron 与 Durable Object 配置
 ├── probe/
 │   ├── src/                 # main / metrics / ping / updater / json 零分配序列化
-│   ├── install.sh           # 通用 Linux / Alpine / 容器一键安装与卸载脚本
-│   └── install-alpine.sh    # Alpine OpenRC / 容器环境变量安装脚本
+│   ├── install.sh           # 通用 Linux / 容器一键安装与卸载脚本（自动适配 systemd / OpenRC / 容器）
+│   └── install-alpine.sh    # OpenRC / 无 init 容器环境变量安装脚本（可选）
 ├── README.md                # 简体中文文档
+├── README.zh-TW.md          # 繁體中文文件
 ├── README.en.md             # English documentation
 ├── README.ja.md             # 日本語ドキュメント
 ├── CHANGELOG.md             # 版本更新日志
@@ -363,7 +362,7 @@ prts-beacon/
 | 变量名 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `INGEST_TOKEN` | Secret | 是 | — | 探针上报、删节点及管理员操作共用的 Bearer 密钥 |
-| `VIEW_TOKEN` | Secret | 否 | — | 可选只读面板访问密码（限制查看节点、WebSocket 与主题切换） |
+| `VIEW_TOKEN` | Secret | 否 | — | 可选只读面板访问密码（限制查看节点、WebSocket 与更新状态） |
 | `CF_API_TOKEN` | Secret | 否 | — | 无 CI 自更新用 Token（需 `Workers Scripts: Edit`） |
 | `CF_ACCOUNT_ID` | Env/Secret | 否 | — | 无 CI 自更新用 32 位 Cloudflare 账号 ID |
 | `CF_WORKER_NAME` | Env | 否 | `"pulse-monitor"` | 无 CI 自更新目标 Worker 名称 |
@@ -377,10 +376,8 @@ prts-beacon/
 | 方法与路径 | 鉴权方式 | 说明 |
 | --- | --- | --- |
 | `GET /api/health` | 无 | 健康检查，返回 `{ ok, version, configured, ts }` |
-| `GET /api/nodes` | 若设 `VIEW_TOKEN` 则需 Bearer | 获取节点列表、60 点历史、`panel_version`、`probe_update_epoch` 与当前云端 `theme` |
-| `GET /api/ws` | 若设 `VIEW_TOKEN` 则需 Bearer 或子协议；限同源 | 实时推送初始 `snapshot`（含 `theme`）、5 秒增量 `update` 与多端主题联动 `{ type: "theme", theme }` |
-| `GET /api/theme` | 若设 `VIEW_TOKEN` 则需 Bearer | 读取服务端持久化的当前界面主题（`"prts"` 或 `"daylight"`） |
-| `PUT` / `POST /api/theme` | 同源 `Origin` + `application/json` + 可选 `VIEW_TOKEN` | 切换并持久化云端主题至 SQLite（跨设备生效并广播）；DO 升级窗口期返回 `503` |
+| `GET /api/nodes` | 若设 `VIEW_TOKEN` 则需 Bearer | 获取节点列表、60 点历史、`panel_version` 与 `probe_update_epoch` |
+| `GET /api/ws` | 若设 `VIEW_TOKEN` 则需 Bearer 或子协议；限同源 | 实时推送初始 `snapshot` 与 5 秒增量 `update` |
 | `GET /api/update/status` | 若设 `VIEW_TOKEN` 则需 Bearer | 查询最新 Release、面板更新模式与最近一次自动更新记录 |
 | `POST /api/update/probes` | 必须 `Authorization: Bearer <INGEST_TOKEN>` | 递增 `probe_update_epoch`，通知在线探针在下一帧上报后立即自更新 |
 | `POST /api/update/panel` | 必须 `Authorization: Bearer <INGEST_TOKEN>` | 执行无 CI 原地热更新或触发 GitHub Actions 部署（支持 `?force=1`） |

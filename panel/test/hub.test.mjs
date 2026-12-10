@@ -1,12 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
 import {
-  DEFAULT_THEME,
-  THEME_META_COLORS,
-  VALID_THEMES,
   isValidNodeId,
-  isValidTheme,
-  normalizeTheme,
   timingSafeEqual,
   validateProbePayload,
 } from "../src/types.ts";
@@ -542,34 +541,135 @@ test("performWorkerSelfUpdate aborts on SHA-256 mismatch or missing MONITOR_HUB 
   assert.equal(putCalled, false);
 });
 
-test("theme helpers validate allowed themes, meta colors, and SSR fallback", () => {
-  assert.deepEqual(VALID_THEMES, ["prts", "daylight"]);
-  assert.equal(DEFAULT_THEME, "prts");
-  for (const theme of VALID_THEMES) {
-    assert.equal(typeof THEME_META_COLORS[theme], "string");
-    assert.match(THEME_META_COLORS[theme], /^#[0-9a-f]{6}$/i);
-    assert.equal(isValidTheme(theme), true);
-    assert.equal(normalizeTheme(theme), theme);
-  }
+const PANEL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-  for (const invalid of ["PRTS", "light", "dark", "", " ", null, undefined, 123, {}]) {
-    assert.equal(isValidTheme(invalid), false);
-    assert.equal(normalizeTheme(invalid), DEFAULT_THEME);
+function loadI18nModule(langs = ["en-US"]) {
+  const code = fs.readFileSync(path.join(PANEL_ROOT, "public", "i18n.js"), "utf8");
+  const sandbox = {
+    navigator: { languages: langs, language: langs[0] || "" },
+    document: { documentElement: { lang: "zh-CN" }, title: "" },
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(code, sandbox, { filename: "i18n.js" });
+  return sandbox.PRTS_I18N;
+}
+
+test("i18n detectLocale maps zh-CN, zh-TW, en, ja and fallbacks accurately", () => {
+  const i18n = loadI18nModule(["en-US"]);
+  assert.deepEqual(Array.from(i18n.SUPPORTED_LOCALES), ["zh-CN", "zh-TW", "en", "ja"]);
+
+  const cases = [
+    [["zh-CN"], "zh-CN"],
+    [["zh-SG"], "zh-CN"],
+    [["zh-Hans", "en-US"], "zh-CN"],
+    [["zh"], "zh-CN"],
+    [["zh-TW"], "zh-TW"],
+    [["zh-HK"], "zh-TW"],
+    [["zh-MO"], "zh-TW"],
+    [["zh-Hant"], "zh-TW"],
+    [["zh-Hant-HK"], "zh-TW"],
+    [["zh_TW"], "zh-TW"],
+    [["en-US"], "en"],
+    [["en-GB"], "en"],
+    [["en"], "en"],
+    [["ja-JP"], "ja"],
+    [["ja"], "ja"],
+    [["fr-FR", "zh-HK", "en-US"], "zh-TW"],
+    [["ko-KR", "ja"], "ja"],
+    [["de-DE", "fr-FR"], "en"],
+    [[], "en"],
+  ];
+
+  for (const [langs, expected] of cases) {
+    assert.equal(i18n.detectLocale(langs), expected, `detectLocale(${JSON.stringify(langs)})`);
   }
 });
 
-test("validatePanelBundle accepts SSR root run_worker_first routes", () => {
-  const bundle = makeTestBundle({
-    assets_config: {
-      run_worker_first: ["/", "/index.html", "/api/*"],
-      _headers: "/*\n  X-Content-Type-Options: nosniff\n",
-    },
-  });
-  const validated = validatePanelBundle(bundle, "1.2.0");
-  assert.ok(validated);
-  assert.deepEqual(validated.assets_config.run_worker_first, [
-    "/",
-    "/index.html",
-    "/api/*",
-  ]);
+test("i18n dictionaries have full 4-locale parity and exact HTML/JS key coverage", () => {
+  const i18n = loadI18nModule(["en-US"]);
+  const locales = Array.from(i18n.SUPPORTED_LOCALES);
+  const baseLocale = locales[0];
+  const baseDict = i18n.MESSAGES[baseLocale];
+  const baseKeys = Object.keys(baseDict).sort();
+  const extractVars = (str) =>
+    Array.from(new Set(Array.from(str.matchAll(/\{([A-Za-z0-9_]+)\}/g), (m) => m[1]))).sort();
+
+  for (const loc of locales) {
+    const dict = i18n.MESSAGES[loc];
+    assert.ok(dict, `missing locale ${loc}`);
+    assert.deepEqual(Object.keys(dict).sort(), baseKeys, `key mismatch in locale ${loc}`);
+    for (const key of baseKeys) {
+      assert.equal(typeof dict[key], "string", `${loc}.${key} must be string`);
+      assert.ok(dict[key].trim().length > 0, `${loc}.${key} must not be empty`);
+      assert.deepEqual(
+        extractVars(dict[key]),
+        extractVars(baseDict[key]),
+        `placeholder mismatch for ${loc}.${key}`
+      );
+    }
+  }
+
+  const html = fs.readFileSync(path.join(PANEL_ROOT, "public", "index.html"), "utf8");
+  const appJs = fs.readFileSync(path.join(PANEL_ROOT, "public", "app.js"), "utf8");
+  const usedKeys = new Set(["pageTitle"]);
+
+  for (const match of html.matchAll(/data-i18n(?:-[a-z-]+)?="([^"]+)"/g)) {
+    const key = match[1];
+    assert.ok(Object.prototype.hasOwnProperty.call(baseDict, key), `missing HTML i18n key: ${key}`);
+    usedKeys.add(key);
+  }
+
+  for (const match of appJs.matchAll(/\bt\(\s*"([A-Za-z0-9_]+)"/g)) {
+    const key = match[1];
+    assert.ok(Object.prototype.hasOwnProperty.call(baseDict, key), `missing JS t() key: ${key}`);
+    usedKeys.add(key);
+  }
+
+  for (const match of appJs.matchAll(
+    /\b(?:setWsStatus|setUpdateFeedback|setRemoveError|copyWithFeedback)\([^)]*"([A-Za-z0-9_]+)"/g
+  )) {
+    const candidate = match[1];
+    if (Object.prototype.hasOwnProperty.call(baseDict, candidate)) {
+      usedKeys.add(candidate);
+    }
+  }
+
+  const unused = baseKeys.filter((k) => !usedKeys.has(k));
+  assert.deepEqual(unused, [], `unused i18n keys: ${unused.join(", ")}`);
+});
+
+test("panel uses automatic device prefers-color-scheme with all legacy cloud theme sync removed", () => {
+  const wrangler = fs.readFileSync(path.join(PANEL_ROOT, "wrangler.toml"), "utf8");
+  const html = fs.readFileSync(path.join(PANEL_ROOT, "public", "index.html"), "utf8");
+  const css = fs.readFileSync(path.join(PANEL_ROOT, "public", "styles.css"), "utf8");
+  const appJs = fs.readFileSync(path.join(PANEL_ROOT, "public", "app.js"), "utf8");
+  const workerTs = fs.readFileSync(path.join(PANEL_ROOT, "src", "index.ts"), "utf8");
+  const hubTs = fs.readFileSync(path.join(PANEL_ROOT, "src", "hub.ts"), "utf8");
+
+  assert.match(wrangler, /run_worker_first\s*=\s*\[\s*"\/api\/\*"\s*\]/);
+  assert.doesNotMatch(wrangler, /"\/index\.html"/);
+
+  assert.match(html, /media="\(prefers-color-scheme:\s*dark\)"/);
+  assert.match(html, /media="\(prefers-color-scheme:\s*light\)"/);
+  assert.ok(
+    html.indexOf('<script src="/i18n.js" defer></script>') <
+      html.indexOf('<script src="/app.js" defer></script>'),
+    "i18n.js must load before app.js"
+  );
+  assert.doesNotMatch(html, /data-theme|theme-switch|theme-banner/);
+
+  assert.match(css, /@media\s*\(prefers-color-scheme:\s*light\)/);
+  assert.doesNotMatch(css, /data-theme|\.theme-switch|\.theme-banner/);
+
+  for (const [name, content] of [
+    ["app.js", appJs],
+    ["src/index.ts", workerTs],
+    ["src/hub.ts", hubTs],
+  ]) {
+    assert.doesNotMatch(
+      content,
+      /\/api\/theme|HTMLRewriter|getUiTheme|handleSetTheme|saveTheme|applyTheme|showThemeNotice/,
+      `legacy theme sync code found in ${name}`
+    );
+  }
 });

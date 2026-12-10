@@ -6,16 +6,16 @@
 ![Rust](https://img.shields.io/badge/Probe-Rust%20musl%20Static-f97316?style=flat-square)
 ![Cloudflare Workers](https://img.shields.io/badge/Panel-Cloudflare%20Workers-f38020?style=flat-square)
 
-[简体中文](README.md) | **English** | [日本語](README.ja.md)
+[简体中文](README.md) | [繁體中文](README.zh-TW.md) | **English** | [日本語](README.ja.md)
 
-A real-time server telemetry suite built for lightweight Linux / Alpine / container hosts and serverless **Cloudflare Workers**. The agent has zero runtime dependencies, and the dashboard runs on the Cloudflare Free Plan with no origin VPS or external database required.
+A lightweight, general-purpose real-time telemetry suite for **any Linux server or container** paired with a serverless **Cloudflare Workers** dashboard. The single static probe binary has zero runtime dependencies and runs across virtually all Linux distributions (bare metal, VPS, VMs, Docker / Podman / LXC), while the panel runs on the Cloudflare Free Plan with no origin VPS or external database required.
 
 ### Core Highlights
 
-- **Ultra-light static Rust (`musl`) probe (`probe/`)**: Statically linked (`x86_64` ~1.8 MB / `aarch64` ~1.5 MB) with zero Tokio or serde runtime overhead, consuming ~**2–4 MB** RSS memory; automatically reads **cgroup v2** limits when running inside containers.
+- **Universal, ultra-light static Rust (`musl`) probe (`probe/`)**: Statically linked (`x86_64` ~1.8 MB / `aarch64` ~1.5 MB) with zero host `glibc` or runtime dependencies — works out of the box on Debian, Ubuntu, RHEL, CentOS, Rocky, Alma, Arch, Alpine, and minimal containers. Zero Tokio/serde overhead (~**2–4 MB** RSS memory) and automatic **cgroup v2** container quota detection.
 - **Zero-cost serverless panel (`panel/`)**: Powered by **Cloudflare Workers + Static Assets + a single SQLite Durable Object (`MonitorHub`) + WebSocket Hibernation API**, supporting real-time updates and 60-sample history charts on the Free Plan.
-- **Standard ICMP `ping` latency & packet-loss monitoring**: A dedicated background worker runs system `ping` concurrently (compatible with Alpine BusyBox and Debian/Ubuntu `iputils`) across 5 default regions, tracking loss over a 20-sample sliding window without blocking telemetry reports.
-- **Dual themes with cloud cross-device sync**: Switch between **PRTS Dark (`prts`)** and **Precision Daylight (`daylight`)**. Selection is stored in Durable Object SQLite, injected zero-FOUC on the first byte via `HTMLRewriter`, and broadcast live over WebSocket — **no cookies or `localStorage` used for theme**.
+- **Standard ICMP `ping` latency & packet-loss monitoring**: A dedicated background worker runs system `ping` concurrently (compatible with both standard `iputils` and `BusyBox` implementations) across 5 default regions, tracking loss over a 20-sample sliding window without blocking telemetry reports.
+- **4-language UI & auto device theme**: Built-in **Simplified Chinese / Traditional Chinese / English / Japanese** dashboard that automatically follows your browser/OS language settings; ships **PRTS Dark** and **Precision Daylight** themes that automatically follow your device's `prefers-color-scheme` with zero FOUC and zero cookies, `localStorage`, or Worker SSR overhead.
 - **End-to-end auto-updates**: The probe checks GitHub Releases every 6 hours, verifies SHA-256 + ELF integrity, and hot-replaces itself via `execv` under the same PID (or updates fleet-wide within 5s from the web UI). The panel supports Cloudflare Workers Builds, zero-CI Worker self-update, or GitHub Actions.
 
 ---
@@ -40,11 +40,9 @@ Default `*.workers.dev` subdomains can be throttled or unreachable on certain ne
 2. Go to **Settings → Domains & Routes → Add → Custom Domain**.
 3. Enter your subdomain (e.g. `status.example.com`) and wait a few seconds for automatic SSL issuance.
 
-### Step 3: Connect Your First Linux / Alpine / Container Node
+### Step 3: Connect Your First Linux Server or Container
 
-*(Note: Dashboard UI labels are currently in Simplified Chinese.)*
-
-1. **Easiest way (Recommended)**: Open your deployed dashboard, click **`+ 接入探针`** (Add Probe) in the top-right bar, fill in node name, group, reporting interval, ping mode, and `INGEST_TOKEN` (for Mainland China hosts, check **中国大陆加速拉取** to fetch `install.sh` via an acceleration mirror; assembled purely in local browser memory — never uploaded), copy the generated command, and run it as `root` on your server.
+1. **Easiest way (Recommended)**: Open your deployed dashboard, click **`+ Add Probe`** in the top-right bar, fill in node name, group, reporting interval, ping mode, and `INGEST_TOKEN` (for Mainland China hosts, check **Mainland China acceleration** to fetch `install.sh` via an acceleration mirror; assembled purely in local browser memory — never uploaded), copy the generated command, and run it as `root` on your server.
 2. **Or copy the universal one-liner directly**:
 
 ```sh
@@ -55,7 +53,7 @@ Default `*.workers.dev` subdomains can be throttled or unreachable on certain ne
   --group "default"
 ```
 
-The installer detects `x86_64` / `aarch64`, **auto-detects Mainland China hosts to download via GitHub acceleration mirrors (multi-mirror fallback + ELF/SHA-256 verification)**, stops any legacy/stale probe process, and configures **systemd** (Debian/Ubuntu/CentOS/Rocky/Alma), **OpenRC** (Alpine Linux), or a container background/foreground process automatically.
+The installer detects `x86_64` / `aarch64`, **auto-detects Mainland China hosts to download via GitHub acceleration mirrors (multi-mirror fallback + ELF/SHA-256 verification)**, stops any legacy/stale probe process, and automatically sets up **systemd** (Debian / Ubuntu / RHEL / CentOS / Rocky / Alma / Arch, etc.), **OpenRC**, or a container background/foreground service.
 
 > **Mainland China network tip**: If `raw.githubusercontent.com` itself is unreachable on the host, prepend a GitHub mirror to the installer URL (e.g. `https://gh-proxy.com/https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh`). Once running, the script automatically detects CN hosts and accelerates binary downloads, or you can override manually with `--gh-proxy <URL|none>` (`GH_PROXY`) or `--cn` / `--no-cn` (`CN=true|false`; combine `--cn --gh-proxy <URL>` to prioritize that mirror with automatic fallback).
 
@@ -73,7 +71,7 @@ tail -f /var/log/pulse-probe.log   # Stream logs on OpenRC / containers
 
 ## 2. Cloudflare Free Plan Quota & Interval Sizing
 
-The Cloudflare Workers Free Plan includes **`100,000` Worker requests/day**. CSS and JS assets are served by Cloudflare Static Assets without consuming Worker invocations (only SSR HTML injection on `/` invokes the Worker). `MonitorHub` stores up to `256` nodes with `60` history samples each:
+The Cloudflare Workers Free Plan includes **`100,000` Worker requests/day**. HTML, CSS, and JS assets are all served directly by Cloudflare Static Assets without consuming any Worker invocations. `MonitorHub` stores up to `256` nodes with `60` history samples each:
 
 | `--interval` | Worker Requests / Node / Day | Comfortable Nodes on Free Plan | Notes |
 | --- | --- | --- | --- |
@@ -94,7 +92,7 @@ The Cloudflare Workers Free Plan includes **`100,000` Worker requests/day**. CSS
 
 - **Scheduled background checks with CN proxy fallback**: Checks GitHub `/releases/latest` 302 redirects (avoiding GitHub API rate limits) `60–120s` after boot and every `6` hours thereafter. Mainland China hosts automatically use multi-mirror GitHub proxy fallback (configurable via `--update-proxy <URL|auto|none>`, `UPDATE_PROXY`, `GH_PROXY`, or `CN`).
 - **Verified in-place replacement**: Verifies the downloaded ELF binary against `SHA256SUMS.txt` (**SHA-256**), runs `--version` on the temp file as a smoke test, atomically renames it into place, and calls `execv` — **upgrading in place under the exact same PID** on systemd, OpenRC, and container `PID 1`.
-- **Instant cluster-wide push**: Click the version badge (e.g. `v1.2.0`) in the panel top bar to open the Update Center, enter `INGEST_TOKEN`, and click **`推送探针立即更新`** (Push Probe Update). Online probes receive the signal in their next `/api/ingest` response (≤ 5s) and upgrade immediately.
+- **Instant cluster-wide push**: Click the version badge (e.g. `v1.2.0`) in the panel top bar to open the Update Center, enter `INGEST_TOKEN`, and click **`Push Probe Update`**. Online probes receive the signal in their next `/api/ingest` response (≤ 5s) and upgrade immediately.
 - **Manual / opt-out controls**:
   - Trigger one-shot self-update now: `/usr/local/bin/pulse-probe --self-update`
   - Disable auto-update: pass `--no-auto-update` (or set `AUTO_UPDATE=false`)
@@ -130,7 +128,7 @@ Whether created by the 1-Click Deploy button or linked manually via **Workers & 
    - `CF_ACCOUNT_ID` (32-char hex Account ID, required)
    - `CF_WORKER_NAME` (optional, default `pulse-monitor`)
    - `PANEL_AUTO_UPDATE` (optional, default `true`; set `"false"` to disable the 6-hour Cron while keeping the manual button)
-3. On Cron (`0 */6 * * *`) or when clicking **`立即热更新面板`** (Hot-Update Panel Now), the Worker downloads `panel-bundle.json` and `SHA256SUMS.txt` from the latest GitHub Release, verifies SHA-256 and `MonitorHub` DO binding safety, and uploads assets + script via Cloudflare REST API while keeping secrets/bindings intact.
+3. On Cron (`0 */6 * * *`) or when clicking **`Hot-Update Panel Now`**, the Worker downloads `panel-bundle.json` and `SHA256SUMS.txt` from the latest GitHub Release, verifies SHA-256 and `MonitorHub` DO binding safety, and uploads assets + script via Cloudflare REST API while keeping secrets/bindings intact.
 
 > **Security note**: Zero-CI mode stores a Worker-modifying `CF_API_TOKEN` inside the Worker environment. Prefer **Mode A (Workers Builds)** if you want stricter privilege isolation.
 
@@ -172,7 +170,7 @@ curl -fsS https://status.example.com/api/health
 </details>
 
 <details>
-<summary>Probe: Custom Ping Targets, Offline Install, Manual Binary, Alpine Script &amp; Building from Source</summary>
+<summary>Probe: Custom Ping Targets, Offline Install, Manual Binary, Env-Var Script &amp; Building from Source</summary>
 
 #### 1. Customize or Disable Ping Targets (`--ping`)
 
@@ -226,9 +224,9 @@ chmod 600 /etc/pulse-probe.token
   --interval 5
 ```
 
-#### 4. Alpine Linux / Container Env-Var Script (`install-alpine.sh`)
+#### 4. Env-Var Installer for OpenRC / Minimal Containers (Optional)
 
-[`probe/install-alpine.sh`](probe/install-alpine.sh) targets Alpine OpenRC and init-less containers:
+In addition to the universal [`probe/install.sh`](probe/install.sh), [`probe/install-alpine.sh`](probe/install-alpine.sh) provides a pure environment-variable setup for OpenRC hosts and init-less minimal containers:
 
 ```sh
 wget -O install-alpine.sh \
@@ -236,7 +234,7 @@ wget -O install-alpine.sh \
 
 PANEL_URL="https://status.example.com" \
   INGEST_TOKEN="<your-ingest-token>" \
-  NODE_NAME="alpine-01" \
+  NODE_NAME="edge-01" \
   NODE_GROUP="default" \
   sh ./install-alpine.sh
 
@@ -248,12 +246,13 @@ FOREGROUND=1 PANEL_URL="https://status.example.com" \
 #### 5. Build Static `musl` Binary from Source
 
 ```sh
-apk add --no-cache rust cargo build-base
 cd probe
 ARCH=$(uname -m)
+TARGET="${ARCH}-unknown-linux-musl"
+rustup target add "$TARGET"   # Skip if using a native musl host toolchain
 RUSTFLAGS="-C target-feature=+crt-static" \
-  cargo build --release --target "${ARCH}-unknown-linux-musl"
-install -m 755 "target/${ARCH}-unknown-linux-musl/release/pulse-probe" /usr/local/bin/pulse-probe
+  cargo build --release --target "$TARGET"
+install -m 755 "target/${TARGET}/release/pulse-probe" /usr/local/bin/pulse-probe
 ```
 
 > Always pass an explicit `--target <triple>` (e.g. `x86_64-unknown-linux-musl`) so `RUSTFLAGS="-C target-feature=+crt-static"` does not break host proc-macro builds.
@@ -271,26 +270,23 @@ install -m 755 "target/${ARCH}-unknown-linux-musl/release/pulse-probe" /usr/loca
 - **`[SETUP_REQUIRED]` banner or Probe `HTTP 401`**:
   Verify that `INGEST_TOKEN` is configured in Cloudflare Worker **Settings → Variables and Secrets** and matches the probe's `--token` / `--token-file` cleanly (with no trailing quotes or whitespace).
 - **Removing offline/retired nodes**:
-  Nodes quiet for >20 seconds display as offline. Click the node row to open the inspector drawer, click **`移除节点`** (Remove Node) at the top right, and enter `INGEST_TOKEN`.
-- **Theme switch temporarily reverts with an `HTTP 503` notice right after deployment**:
-  During Cloudflare's default `deferred` Durable Object code rollover (typically 1–5 minutes while active probes report every 5s), theme writes safely return `503` and roll back cleanly with a notice banner. Wait a couple of minutes for the DO instance to roll over, then theme switches persist across all devices.
+  Nodes quiet for >20 seconds display as offline. Click the node row to open the inspector drawer, click **`Remove Node`** at the top right, and enter `INGEST_TOKEN`.
 
 ---
 
 ## 6. Architecture, Configuration & API Reference
 
 ```text
-[Linux / Alpine / Podman Host]
+[Any Linux Server / VPS / Container Host]
    └─ pulse-probe (static musl Rust binary · /proc, cgroup v2, system ping)
          │  HTTPS POST /api/ingest (Bearer INGEST_TOKEN, 5s default)
          ▼
 [Cloudflare Workers]
-   ├─ SSR HTML (/ & /index.html -> HTMLRewriter injects cloud data-theme)
-   ├─ Static Assets (/styles.css, /app.js -> edge CDN)
-   └─ Durable Object: MonitorHub (SQLite · 60-point history · theme state · WS Hibernation)
-         ▲  WSS /api/ws (snapshot, 5s incremental updates & live theme sync)
+   ├─ Static Assets (/, /index.html, /styles.css, /i18n.js, /app.js -> edge CDN)
+   └─ Durable Object: MonitorHub (SQLite · 60-point history · WS Hibernation)
+         ▲  WSS /api/ws (snapshot & 5s incremental updates)
          │
-[Web Dashboard (PRTS Dark & Precision Daylight · Desktop & Mobile Responsive)]
+[Web Dashboard (zh-CN / zh-TW / en / ja Auto · Device Dark/Light Theme · Responsive)]
 ```
 
 <details>
@@ -304,16 +300,17 @@ prts-beacon/
 │   └── sync-upstream.yml    # Optional daily upstream sync workflow for forks
 ├── panel/
 │   ├── .dev.vars.example    # 1-Click Deploy secret prompt template
-│   ├── public/              # index.html / styles.css (dual themes) / app.js / _headers
+│   ├── public/              # index.html / styles.css (auto device theme) / i18n.js (4 locales) / app.js / _headers
 │   ├── scripts/             # blake3.mjs & pack-panel-bundle.mjs release bundler
-│   ├── src/                 # Worker router & SSR (index.ts), MonitorHub DO (hub.ts), self-update
+│   ├── src/                 # Worker API router (index.ts), MonitorHub DO (hub.ts), self-update
 │   ├── test/                # Unit tests (hub.test.mjs)
-│   └── wrangler.toml        # Workers, SSR routes, Cron trigger & Durable Object bindings
+│   └── wrangler.toml        # Workers, API routing, Cron trigger & Durable Object bindings
 ├── probe/
 │   ├── src/                 # main / metrics / ping / updater / zero-alloc json serializer
-│   ├── install.sh           # Universal Linux / Alpine / container installer & uninstaller
-│   └── install-alpine.sh    # Env-var based Alpine OpenRC / container installer
+│   ├── install.sh           # Universal Linux / container installer & uninstaller (systemd / OpenRC / container)
+│   └── install-alpine.sh    # Optional env-var installer for OpenRC / init-less containers
 ├── README.md                # Simplified Chinese README
+├── README.zh-TW.md          # Traditional Chinese README
 ├── README.en.md             # English README
 ├── README.ja.md             # Japanese README
 ├── CHANGELOG.md             # Release changelog
@@ -363,7 +360,7 @@ CLI flags take precedence over environment variables:
 | Name | Kind | Required | Default | Purpose |
 | --- | --- | --- | --- | --- |
 | `INGEST_TOKEN` | Secret | Yes | — | Bearer secret shared across probe ingest, node deletion, and update triggers |
-| `VIEW_TOKEN` | Secret | No | — | Optional read-only password gating dashboard APIs, WebSocket, and `/api/theme` |
+| `VIEW_TOKEN` | Secret | No | — | Optional read-only password gating dashboard APIs and WebSocket |
 | `CF_API_TOKEN` | Secret | No | — | Cloudflare Token (`Workers Scripts: Edit`) for zero-CI self-update |
 | `CF_ACCOUNT_ID` | Env/Secret | No | — | 32-char Cloudflare Account ID for zero-CI self-update |
 | `CF_WORKER_NAME` | Env | No | `"pulse-monitor"` | Worker name targeted by zero-CI self-update |
@@ -377,10 +374,8 @@ CLI flags take precedence over environment variables:
 | Endpoint | Auth | Description |
 | --- | --- | --- |
 | `GET /api/health` | None | Health check returning `{ ok, version, configured, ts }` |
-| `GET /api/nodes` | `VIEW_TOKEN` Bearer (if configured) | Returns current nodes, 60-point history, `panel_version`, `probe_update_epoch`, and `theme` |
-| `GET /api/ws` | `VIEW_TOKEN` Bearer or subprotocol (if set); same-origin | Streams initial `snapshot` (including `theme`), 5s `update` frames, and live `{ type: "theme", theme }` events |
-| `GET /api/theme` | `VIEW_TOKEN` Bearer (if configured) | Reads the persisted UI theme (`"prts"` or `"daylight"`) |
-| `PUT` / `POST /api/theme` | Same-origin `Origin` + `application/json` + optional `VIEW_TOKEN` | Validates, persists theme in DO SQLite, and broadcasts across open clients (returns `503` during DO rollover) |
+| `GET /api/nodes` | `VIEW_TOKEN` Bearer (if configured) | Returns current nodes, 60-point history, `panel_version`, and `probe_update_epoch` |
+| `GET /api/ws` | `VIEW_TOKEN` Bearer or subprotocol (if set); same-origin | Streams initial `snapshot` and 5s `update` frames |
 | `GET /api/update/status` | `VIEW_TOKEN` Bearer (if configured) | Returns latest GitHub Release check, panel update mode, and last update record |
 | `POST /api/update/probes` | `Authorization: Bearer <INGEST_TOKEN>` | Bumps DO `probe_update_epoch` so online probes self-update on next report |
 | `POST /api/update/panel` | `Authorization: Bearer <INGEST_TOKEN>` | Runs zero-CI self-update or dispatches GitHub Actions deploy (supports `?force=1`) |

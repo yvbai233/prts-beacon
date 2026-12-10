@@ -26,22 +26,6 @@ export interface PanelUpdateRecord {
   error: string | null;
 }
 
-export const VALID_THEMES = ["prts", "daylight"] as const;
-export type UiTheme = (typeof VALID_THEMES)[number];
-export const DEFAULT_THEME: UiTheme = "prts";
-export const THEME_META_COLORS: Record<UiTheme, string> = {
-  prts: "#111215",
-  daylight: "#E4E9EF",
-};
-
-export function isValidTheme(value: unknown): value is UiTheme {
-  return typeof value === "string" && (VALID_THEMES as readonly string[]).includes(value);
-}
-
-export function normalizeTheme(value: unknown): UiTheme {
-  return isValidTheme(value) ? value : DEFAULT_THEME;
-}
-
 export interface CpuMetrics {
   usage: number;
   cores: number;
@@ -115,7 +99,6 @@ export type ServerMessage =
       history: Record<string, HistoryPoint[]>;
       panel_version?: string;
       probe_update_epoch?: number;
-      theme?: UiTheme;
     }
   | {
       type: "update";
@@ -125,10 +108,6 @@ export type ServerMessage =
   | {
       type: "remove";
       id: string;
-    }
-  | {
-      type: "theme";
-      theme: UiTheme;
     }
   | {
       type: "pong";

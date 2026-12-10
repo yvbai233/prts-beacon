@@ -6,16 +6,16 @@
 ![Rust](https://img.shields.io/badge/Probe-Rust%20musl%20Static-f97316?style=flat-square)
 ![Cloudflare Workers](https://img.shields.io/badge/Panel-Cloudflare%20Workers-f38020?style=flat-square)
 
-[简体中文](README.md) | [English](README.en.md) | **日本語**
+[简体中文](README.md) | [繁體中文](README.zh-TW.md) | [English](README.en.md) | **日本語**
 
-軽量 Linux / Alpine / コンテナ環境とサーバーレスの **Cloudflare Workers** 向けに設計されたリアルタイムサーバー監視スイートです。プローブは外部ランタイム不要、管理パネルもオリジン VPS や外部データベース不要で、Cloudflare 無料プランのまま運用できます。
+あらゆる **Linux サーバーおよびコンテナ**環境で汎用的に利用できる軽量リアルタイム監視スイートと、サーバーレスの **Cloudflare Workers** 管理パネルの組み合わせです。単一静的バイナリのプローブは外部ランタイム不要で主要ディストリビューション全般（物理サーバー・VPS・VM・Docker / Podman / LXC コンテナ）でそのまま動作し、パネルもオリジン VPS や外部データベース不要で Cloudflare 無料プランのまま運用できます。
 
 ### 主な特徴
 
-- **超軽量な静的 Rust (`musl`) プローブ（`probe/`）**：完全静的リンク（`x86_64` 約 1.8 MB / `aarch64` 約 1.5 MB）、Tokio・serde 依存ゼロで常駐メモリはわずか **2〜4 MB**。コンテナ内では **cgroup v2** の CPU・メモリ上限を自動認識します。
+- **ディストリビューションを問わない超軽量な静的 Rust (`musl`) プローブ（`probe/`）**：完全静的リンク（`x86_64` 約 1.8 MB / `aarch64` 約 1.5 MB）でホストの `glibc` バージョンや外部ランタイムに依存せず、Debian / Ubuntu / RHEL / CentOS / Rocky / Alma / Arch / Alpine や軽量コンテナ全般でそのまま動作します。Tokio・serde 依存ゼロで常駐メモリはわずか **2〜4 MB**、コンテナ内では **cgroup v2** 上限を自動認識します。
 - **Cloudflare 無料プラン対応のサーバーレス構成（`panel/`）**：**Cloudflare Workers + Static Assets + 単一 SQLite Durable Object (`MonitorHub`) + WebSocket Hibernation API** で動作し、リアルタイム更新と直近 60 点の履歴グラフを無料枠で維持できます。
-- **標準 ICMP `ping` による多拠点遅延・パケットロス監視**：独立したバックグラウンドスレッドでシステムの `ping` を並列実行（Alpine BusyBox / Debian・Ubuntu `iputils` 両対応）。標準で 5 拠点を計測し、直近 20 回ウィンドウでロス率を算出します。
-- **デュアルテーマ & サーバー側クロスデバイス永続化**：**PRTS ダーク（`prts`）** と **精密デイライト（`daylight`）** の 2 テーマを搭載。選択テーマは Durable Object SQLite に保存され、`HTMLRewriter` により初回 HTML 応答へちらつきなく（Zero-FOUC）注入、さらに WebSocket で開いている別端末へも即時同期されます（**Cookie や `localStorage` は一切使用しません**）。
+- **標準 ICMP `ping` による多拠点遅延・パケットロス監視**：独立したバックグラウンドスレッドでシステムの `ping` を並列実行（標準的な `iputils`・`BusyBox` 実装の両方に対応）。標準で 5 拠点を計測し、直近 20 回ウィンドウでロス率を算出します。
+- **4 言語自動切替 & デバイス連動デュアルテーマ**：**簡体字中国語 / 繁体字中国語 / 英語 / 日本語** の 4 言語を内蔵し、ブラウザや OS の言語設定に自動追従します。**PRTS ダーク** と **精密デイライト** の 2 テーマも CSS の `prefers-color-scheme` でデバイスの外観設定にちらつきなく（Zero-FOUC）自動追従し、Cookie・`localStorage`・Worker SSR 呼び出しを一切消費しません。
 - **プローブ・パネル双方の自動更新**：プローブは 6 時間ごとに GitHub Release を確認し、SHA-256 検証後に同一 PID のまま `execv` で無停止自己更新します（Web パネルから 5 秒以内の即時一斉配信も可能）。パネルも Workers Builds、Zero-CI 自己更新、GitHub Actions の 3 方式に対応しています。
 
 ---
@@ -40,11 +40,9 @@
 2. **Settings（設定）→ Domains & Routes → Add → Custom Domain** を選択します。
 3. `status.example.com` などのドメインを入力すると、数秒で SSL 証明書が自動発行されます。
 
-### ステップ 3：最初の Linux / Alpine / コンテナノードを接続
+### ステップ 3：最初の Linux サーバー／コンテナを接続
 
-*(補足：現在の Web 画面表記は簡体字中国語です。該当ボタンの日本語訳を併記しています。)*
-
-1. **最も簡単な方法（推奨）**：デプロイしたパネルを開き、右上の **`+ 接入探针`**（プローブ追加）をクリックして、ノード名・グループ・送信間隔・Ping 設定・`INGEST_TOKEN` を入力します（中国本土サーバーでは **中国大陆加速拉取** にチェックを入れるとミラー経由の `install.sh` 取得コマンドが生成されます。コマンドは**ブラウザ内のローカルメモリのみで組み立てられ、トークンは一切送信・保存されません**）。生成されたコマンドをコピーし、監視対象サーバーの `root` 端末でそのまま実行してください。
+1. **最も簡単な方法（推奨）**：デプロイしたパネルを開き、右上の **`+ プローブ追加`** をクリックして、ノード名・グループ・送信間隔・Ping 設定・`INGEST_TOKEN` を入力します（中国本土サーバーでは **中国本土ミラー加速** にチェックを入れるとミラー経由の `install.sh` 取得コマンドが生成されます。コマンドは**ブラウザ内のローカルメモリのみで組み立てられ、トークンは一切送信・保存されません**）。生成されたコマンドをコピーし、監視対象サーバーの `root` 端末でそのまま実行してください。
 2. **直接コマンドを使う場合**：
 
 ```sh
@@ -55,7 +53,7 @@
   --group "default"
 ```
 
-インストーラーが `x86_64` / `aarch64` を自動判別し、**中国本土サーバーを自動検知して GitHub 加速ミラー経由で取得（複数ミラー自動フォールバック + ELF/SHA-256 検証）**、旧プロセスを停止したうえで **systemd**（Debian / Ubuntu / CentOS / Rocky / Alma）、**OpenRC**（Alpine Linux）、またはコンテナ常駐プロセスとして自動登録します。
+インストーラーが `x86_64` / `aarch64` を自動判別し、**中国本土サーバーを自動検知して GitHub 加速ミラー経由で取得（複数ミラー自動フォールバック + ELF/SHA-256 検証）**、旧プロセスを停止したうえで **systemd**（Debian / Ubuntu / RHEL / CentOS / Rocky / Alma / Arch 等の主要ディストリビューション）、**OpenRC**、またはコンテナ常駐プロセスとして自動登録します。
 
 > **中国本土環境でのヒント**：`raw.githubusercontent.com` 自体へ接続しづらい場合は、スクリプト URL の先頭にミラーを付与して取得できます（例：`https://gh-proxy.com/https://raw.githubusercontent.com/yvbai233/prts-beacon/main/probe/install.sh`）。実行後は地域を自動判定してバイナリを加速ダウンロードし、`--gh-proxy <URL|none>`（環境変数 `GH_PROXY`）や `--cn` / `--no-cn`（環境変数 `CN=true|false`）で手動制御も可能です（`--cn --gh-proxy <URL>` 併用で指定ミラーを最優先しつつフォールバックを維持）。
 
@@ -73,7 +71,7 @@ tail -f /var/log/pulse-probe.log   # OpenRC / コンテナ環境でのログ確�
 
 ## 2. Cloudflare 無料プラン上限と送信間隔の目安
 
-Cloudflare Workers 無料プランの上限は **1 日 `100,000` リクエスト**です。CSS / JS は Static Assets CDN から配信され Worker 呼び出し回数を消費しません（`/` の SSR テーマ注入のみ Worker を通過）。`MonitorHub` 1 インスタンスで最大 `256` ノード・各 `60` 点の履歴を保持できます：
+Cloudflare Workers 無料プランの上限は **1 日 `100,000` リクエスト**です。HTML / CSS / JS はすべて Static Assets CDN から直接配信され、Worker 呼び出し回数を一切消費しません。`MonitorHub` 1 インスタンスで最大 `256` ノード・各 `60` 点の履歴を保持できます：
 
 | `--interval` 送信間隔 | 1 ノードあたり日次リクエスト数 | 無料枠での快適運用台数 | 用途の目安 |
 | --- | --- | --- | --- |
@@ -94,7 +92,7 @@ Cloudflare Workers 無料プランの上限は **1 日 `100,000` リクエスト
 
 - **バックグラウンド定期確認と中国本土プロキシフォールバック**：起動 `60〜120` 秒後（ジッター付き）およびその後 `6` 時間ごとに、GitHub API レート制限を回避しつつ `/releases/latest` のリダイレクト先を確認します。中国本土環境では自動的に複数ミラーのプロキシフォールバックを使用します（`--update-proxy <URL|auto|none>`・`UPDATE_PROXY`・`GH_PROXY`・`CN` で制御可能）。
 - **厳格な検証と無停止 `execv` 置換**：`SHA256SUMS.txt` による **SHA-256** と ELF ヘッダー検証 → 一時ファイルでの `--version` スモークテスト → アトミックリネームと `execv` により、systemd / OpenRC / コンテナ `PID 1` いずれでも**同じ PID のまま無停止アップグレード**します。
-- **パネルからの一斉即時更新**：画面右上のバージョンボタン（例：`v1.2.0`）から自動更新センターを開き、`INGEST_TOKEN` を入力して **`推送探针立即更新`**（プローブ更新を配信）を押すと、オンライン中の全プローブが次回 `/api/ingest` 応答（通常 5 秒以内）で即座に更新を開始します。
+- **パネルからの一斉即時更新**：画面右上のバージョンボタン（例：`v1.2.0`）から自動更新センターを開き、`INGEST_TOKEN` を入力して **`プローブ更新を配信`** を押すと、オンライン中の全プローブが次回 `/api/ingest` 応答（通常 5 秒以内）で即座に更新を開始します。
 - **手動実行・無効化**：
   - 即時手動更新を 1 回実行：`/usr/local/bin/pulse-probe --self-update`
   - 自動更新を無効化：インストール／起動時に `--no-auto-update`（または環境変数 `AUTO_UPDATE=false`）を指定
@@ -130,7 +128,7 @@ Cloudflare Workers 無料プランの上限は **1 日 `100,000` リクエスト
    - `CF_ACCOUNT_ID`（32 桁アカウント ID・必須）
    - `CF_WORKER_NAME`（任意・既定 `pulse-monitor`）
    - `PANEL_AUTO_UPDATE`（任意・既定 `true`。`false` にすると 6 時間ごとの Cron を止め、画面ボタンの手動更新のみ有効になります）
-3. Cron（`0 */6 * * *`）または画面の **`立即热更新面板`**（今すぐホットアップデート）を押すと、最新 Release から `panel-bundle.json` と `SHA256SUMS.txt` を取得・検証し、`MonitorHub` バインディング保持を確認したうえで Cloudflare REST API 経由で自己更新します。
+3. Cron（`0 */6 * * *`）または画面の **`今すぐパネルを更新`** を押すと、最新 Release から `panel-bundle.json` と `SHA256SUMS.txt` を取得・検証し、`MonitorHub` バインディング保持を確認したうえで Cloudflare REST API 経由で自己更新します。
 
 > **セキュリティ注意**：方式 B は Worker コードを変更可能な `CF_API_TOKEN` を Worker の環境変数に保存します。権限分離を重視する場合は **方式 A（Workers Builds）** を優先してください。
 
@@ -172,7 +170,7 @@ curl -fsS https://status.example.com/api/health
 </details>
 
 <details>
-<summary>プローブ側：Ping 先のカスタマイズ、オフライン導入、手動配置、Alpine 用スクリプト、ソースビルド</summary>
+<summary>プローブ側：Ping 先のカスタマイズ、オフライン導入、手動配置、環境変数スクリプト、ソースビルド</summary>
 
 #### 1. Ping 監視先の変更・無効化（`--ping`）
 
@@ -226,9 +224,9 @@ chmod 600 /etc/pulse-probe.token
   --interval 5
 ```
 
-#### 4. Alpine Linux / コンテナ向け環境変数インストーラー（`install-alpine.sh`）
+#### 4. 環境変数ベース導入（OpenRC / 軽量コンテナ向け任意スクリプト）
 
-[`probe/install-alpine.sh`](probe/install-alpine.sh) は Alpine OpenRC と init なしコンテナ向けの環境変数ベーススクリプトです：
+汎用インストーラー [`probe/install.sh`](probe/install.sh) のほか、OpenRC や init なしコンテナ向けに環境変数のみで導入できる [`probe/install-alpine.sh`](probe/install-alpine.sh) も同梱しています：
 
 ```sh
 wget -O install-alpine.sh \
@@ -236,7 +234,7 @@ wget -O install-alpine.sh \
 
 PANEL_URL="https://status.example.com" \
   INGEST_TOKEN="<あなたの INGEST_TOKEN>" \
-  NODE_NAME="alpine-01" \
+  NODE_NAME="edge-01" \
   NODE_GROUP="default" \
   sh ./install-alpine.sh
 
@@ -248,12 +246,13 @@ FOREGROUND=1 PANEL_URL="https://status.example.com" \
 #### 5. ソースコードから完全静的 `musl` バイナリをビルド
 
 ```sh
-apk add --no-cache rust cargo build-base
 cd probe
 ARCH=$(uname -m)
+TARGET="${ARCH}-unknown-linux-musl"
+rustup target add "$TARGET"   # ホストが標準 musl 環境の場合は省略可
 RUSTFLAGS="-C target-feature=+crt-static" \
-  cargo build --release --target "${ARCH}-unknown-linux-musl"
-install -m 755 "target/${ARCH}-unknown-linux-musl/release/pulse-probe" /usr/local/bin/pulse-probe
+  cargo build --release --target "$TARGET"
+install -m 755 "target/${TARGET}/release/pulse-probe" /usr/local/bin/pulse-probe
 ```
 
 > `RUSTFLAGS="-C target-feature=+crt-static"` がホスト用 proc-macro ビルドへ影響しないよう、必ず明示的に `--target <triple>`（例：`x86_64-unknown-linux-musl`）を指定してください。
@@ -271,26 +270,23 @@ install -m 755 "target/${ARCH}-unknown-linux-musl/release/pulse-probe" /usr/loca
 - **`[SETUP_REQUIRED]` バナーまたはプローブの `HTTP 401` エラーが出る**
   Cloudflare Worker の **Settings → Variables and Secrets** に `INGEST_TOKEN` が正しく設定されているか、プローブ側の `--token` / `--token-file` に余分な引用符や改行が含まれていないか確認してください。
 - **撤去済み・オフラインノードを一覧から削除したい**
-  20 秒以上報告のないノードはオフライン表示になります。対象行をクリックして詳細パネルを開き、右上の **`移除节点`**（ノード削除）を押して `INGEST_TOKEN` を入力すると SQLite から完全に削除されます。
-- **パネル更新直後にテーマを切り替えると `HTTP 503` 通知が出て元に戻る**
-  `wrangler deploy` 直後は Cloudflare Durable Object の標準 `deferred` ローリング切り替え（5 秒ごとにプローブ通信がある場合、最大 1〜5 分程度）が進行中のため、安全のため `503` を返します。数分待ってから切り替えると全デバイスに永続保存されます。
+  20 秒以上報告のないノードはオフライン表示になります。対象行をクリックして詳細パネルを開き、右上の **`ノード削除`** を押して `INGEST_TOKEN` を入力すると SQLite から完全に削除されます。
 
 ---
 
 ## 6. アーキテクチャ・設定パラメータ・API リファレンス
 
 ```text
-[Linux / Alpine / Podman ノード]
+[任意の Linux サーバー / VPS / コンテナノード]
    └─ pulse-probe (静的 musl Rust バイナリ · /proc, cgroup v2, システム ping)
          │  HTTPS POST /api/ingest (Bearer INGEST_TOKEN, 既定 5 秒)
          ▼
 [Cloudflare Workers]
-   ├─ SSR HTML (/ & /index.html -> HTMLRewriter でクラウド上の data-theme を注入)
-   ├─ Static Assets (/styles.css, /app.js -> エッジ CDN 配信)
-   └─ Durable Object: MonitorHub (SQLite · 60 点履歴 · テーマ永続化 · WS Hibernation)
-         ▲  WSS /api/ws (初回スナップショット・5 秒差分更新・テーマ即時同期)
+   ├─ Static Assets (/, /index.html, /styles.css, /i18n.js, /app.js -> エッジ CDN 配信)
+   └─ Durable Object: MonitorHub (SQLite · 60 点履歴 · WS Hibernation)
+         ▲  WSS /api/ws (初回スナップショット・5 秒差分更新)
          │
-[Web ダッシュボード（PRTS ダーク / 精密デイライト対応・デスクトップ/モバイル両対応）]
+[Web ダッシュボード（4 言語自動対応 · デバイス連動ダーク/ライト · レスポンシブ）]
 ```
 
 <details>
@@ -304,16 +300,17 @@ prts-beacon/
 │   └── sync-upstream.yml    # Fork 用日次上流同期ワークフロー（任意）
 ├── panel/
 │   ├── .dev.vars.example    # ワンクリックデプロイ用 Secret テンプレート
-│   ├── public/              # index.html / styles.css（2 テーマ）/ app.js / _headers
+│   ├── public/              # index.html / styles.css（デバイス自動テーマ）/ i18n.js（4 言語）/ app.js / _headers
 │   ├── scripts/             # blake3.mjs と pack-panel-bundle.mjs バンドル生成スクリプト
-│   ├── src/                 # Worker ルーティング・SSR (index.ts)、MonitorHub DO (hub.ts)、自己更新
+│   ├── src/                 # Worker API ルーティング (index.ts)、MonitorHub DO (hub.ts)、自己更新
 │   ├── test/                # ユニットテスト (hub.test.mjs)
-│   └── wrangler.toml        # Workers、SSR ルート優先設定、Cron、Durable Object 設定
+│   └── wrangler.toml        # Workers、API ルート優先設定、Cron、Durable Object 設定
 ├── probe/
 │   ├── src/                 # main / metrics / ping / updater / ゼロアロケーション JSON シリアライザ
-│   ├── install.sh           # 汎用 Linux / Alpine / コンテナ向け導入・削除スクリプト
-│   └── install-alpine.sh    # 環境変数ベースの Alpine OpenRC / コンテナ向けスクリプト
+│   ├── install.sh           # 汎用 Linux / コンテナ向け導入・削除スクリプト（systemd / OpenRC / コンテナ自動対応）
+│   └── install-alpine.sh    # OpenRC / init なしコンテナ向け環境変数スクリプト（任意）
 ├── README.md                # 簡体字中国語版ドキュメント
+├── README.zh-TW.md          # 繁体字中国語版ドキュメント
 ├── README.en.md             # English README
 ├── README.ja.md             # 日本語ドキュメント
 ├── CHANGELOG.md             # 変更履歴
@@ -363,7 +360,7 @@ prts-beacon/
 | 変数名 | 種別 | 必須 | 既定値 | 役割 |
 | --- | --- | --- | --- | --- |
 | `INGEST_TOKEN` | Secret | はい | — | 計測値送信、ノード削除、更新トリガー共通の Bearer キー |
-| `VIEW_TOKEN` | Secret | いいえ | — | 閲覧 API・WebSocket・`/api/theme` を保護する任意の閲覧パスワード |
+| `VIEW_TOKEN` | Secret | いいえ | — | 閲覧 API・WebSocket を保護する任意の閲覧パスワード |
 | `CF_API_TOKEN` | Secret | いいえ | — | Zero-CI 自己更新用トークン（`Workers Scripts: Edit`） |
 | `CF_ACCOUNT_ID` | Env/Secret | いいえ | — | Zero-CI 自己更新用の 32 桁 Cloudflare アカウント ID |
 | `CF_WORKER_NAME` | Env | いいえ | `"pulse-monitor"` | Zero-CI 自己更新の対象 Worker 名 |
@@ -377,10 +374,8 @@ prts-beacon/
 | エンドポイント | 認証 | 概要 |
 | --- | --- | --- |
 | `GET /api/health` | 不要 | ヘルスチェック（`{ ok, version, configured, ts }`） |
-| `GET /api/nodes` | `VIEW_TOKEN` 設定時は Bearer 必須 | 全ノード最新状態、60 点履歴、`panel_version`、`probe_update_epoch`、`theme` を取得 |
-| `GET /api/ws` | `VIEW_TOKEN` 設定時は Bearer またはサブプロトコル；同一 Origin 制限 | 初回 `snapshot`（`theme` 含む）、5 秒ごとの差分 `update`、テーマ同期 `{ type: "theme", theme }` を配信 |
-| `GET /api/theme` | `VIEW_TOKEN` 設定時は Bearer 必須 | サーバー側で保持中のテーマ（`"prts"` / `"daylight"`）を取得 |
-| `PUT` / `POST /api/theme` | 同一 `Origin` + `application/json` + 任意の `VIEW_TOKEN` | テーマを検証し SQLite に永続化、接続中の全端末へブロードキャスト（DO 切り替え中は `503`） |
+| `GET /api/nodes` | `VIEW_TOKEN` 設定時は Bearer 必須 | 全ノード最新状態、60 点履歴、`panel_version`、`probe_update_epoch` を取得 |
+| `GET /api/ws` | `VIEW_TOKEN` 設定時は Bearer またはサブプロトコル；同一 Origin 制限 | 初回 `snapshot` と 5 秒ごとの差分 `update` を配信 |
 | `GET /api/update/status` | `VIEW_TOKEN` 設定時は Bearer 必須 | 最新 GitHub Release 状況、パネル更新方式、直近の自動更新履歴を返す |
 | `POST /api/update/probes` | `Authorization: Bearer <INGEST_TOKEN>` | `probe_update_epoch` を更新し、全オンラインプローブへ即時自己更新を通知 |
 | `POST /api/update/panel` | `Authorization: Bearer <INGEST_TOKEN>` | Zero-CI 自己更新または GitHub Actions デプロイを実行（`?force=1` 対応） |

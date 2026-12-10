@@ -2,6 +2,23 @@
 
 本项目遵循 [语义化版本规范 (SemVer)](https://semver.org/lang/zh-CN/)。
 
+## [v1.3.2] - 2026-12-10
+
+面板端升级为四语言自动适配与设备明暗自动主题、彻底清除旧云端主题同步冗余代码、修复面板更新版本号提示异常，并新增繁体中文文档与通用化项目定位描述。
+
+### 四语言界面与文档体系 (`panel/public/i18n.js` & `README*.md`)
+- **自动跟随设备语言的四语面板（简中 / 繁中 / 英 / 日）**：新增独立 `panel/public/i18n.js` 字典模块（完整覆盖全部静态页面文案、占位符、`aria-label`、动态表格、节点档案、更新中心与接入命令生成器），依据 BCP 47 优先级自动解析 `navigator.languages`（支持 `zh-CN`/`zh-TW`/`en`/`ja`，未支持语种默认回退 `en`），并监听 `languagechange` 事件实时重绘；同步在 `styles.css` 中补全繁中/日文/英文字体回退栈。
+- **新增繁体中文文档与通用化描述**：新增 [README.zh-TW.md](README.zh-TW.md)，并统一更新中/繁/英/日四份 README 及前端空状态文案，明确体现项目作为跨发行版通用 Linux 服务器与容器监控套件的定位。
+
+### 主题自动跟随设备设置与冗余清理 (`panel/`)
+- **原生 `prefers-color-scheme` 零闪烁自适应双主题**：将 `styles.css` 中的精密白昼主题迁移至 `@media (prefers-color-scheme: light)`，并在 `index.html` 中使用双 `<meta name="theme-color" media="...">` 自动适配暗/浅色状态栏；无需 Cookie、`localStorage` 或任何服务端请求。
+- **全面清除旧手动主题切换与云端同步逻辑**：移除 `GET/PUT/POST /api/theme` 接口、Worker 首页 `HTMLRewriter` SSR 拦截、Durable Object `ui_theme` 读写与 WebSocket `theme` 广播，以及前端 `#theme-switch` / `#theme-banner` 控件与相关样式；`panel/wrangler.toml` 的 `run_worker_first` 恢复为 `["/api/*"]`，首页与全部前端资源完全回归 Static Assets CDN 零额度直出（不触碰线上 DO SQLite 表结构与历史节点数据）。
+
+### 面板热重载与版本徽标修复 (`panel/public/app.js`)
+- 严格校验仅当后端版本号大于前端 `APP_VERSION` 时才弹出热重载横幅与自动刷新，修复 Durable Object 滚动切换窗口期把旧版本号误报为新版的问题；同步通过 `/api/health` 与 `/api/update/status` 捕获新版提示，并在仅探针待升级时展示本地化的探针可更新徽标而非 `vX.Y.Z -> vX.Y.Z`。
+
+---
+
 ## [v1.3.1] - 2026-12-09
 
 修复中国大陆加速镜像源列表与面板所选镜像未同步透传给安装脚本的问题。
