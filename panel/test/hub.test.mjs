@@ -966,3 +966,38 @@ test("DO history persistence is additive and inspector range controls wire clean
   assert.doesNotMatch(appJs, /MAX \/\//);
   assert.match(appJs, /peakSpans/);
 });
+
+test("v3.0 UI fluidity architecture enforces right-angle dark chrome, overlays, split sheet, and chart scrubbing", () => {
+  const html = fs.readFileSync(path.join(PANEL_ROOT, "public", "index.html"), "utf8");
+  const css = fs.readFileSync(path.join(PANEL_ROOT, "public", "styles.css"), "utf8");
+  const appJs = fs.readFileSync(path.join(PANEL_ROOT, "public", "app.js"), "utf8");
+
+  // Dark chrome is crisp 0px right-angled with zero clip-path bevels or hazard stripes
+  assert.doesNotMatch(css, /clip-path\s*:/);
+  assert.doesNotMatch(css, /\.btn-crisis[^}]*repeating-linear-gradient/);
+  assert.doesNotMatch(html, /preserveAspectRatio="none"/);
+  assert.doesNotMatch(appJs, /preserveAspectRatio="none"/);
+
+  // Split-chrome overlay sheets, slide-over desktop inspector, segmented thumbs & interactive chart scrub
+  assert.match(html, /id="overlay-backdrop"/);
+  assert.match(html, /id="insp-chrome"/);
+  assert.match(html, /id="insp-body"/);
+  assert.match(html, /id="deploy-body"/);
+  assert.match(html, /id="update-body"/);
+  assert.match(html, /id="chart-scrub-tooltip"/);
+  assert.match(html, /id="insp-prev"/);
+  assert.match(html, /id="insp-next"/);
+  assert.match(css, /\.inspector\s*\{[\s\S]*position:\s*fixed;/);
+  assert.match(css, /\.tool-sheet\s*\{[\s\S]*position:\s*fixed;/);
+  assert.match(css, /\.seg-thumb\s*\{/);
+  assert.match(css, /\.chart-scrub-tooltip\s*\{/);
+  assert.match(css, /@media\s*\(max-width:\s*720px\)[\s\S]*\.tex-noise,\s*\.tex-scanlines\s*\{\s*display:\s*none;/);
+
+  // Runtime rAF coalescing, physics bottom-sheet drag, chart scrubbing, and keyboard accessibility
+  assert.match(appJs, /function scheduleRender\(/);
+  assert.match(appJs, /function setupBottomSheetDrag\(/);
+  assert.match(appJs, /function attachChartScrubInteractions\(/);
+  assert.match(appJs, /function syncSlidingThumb\(/);
+  assert.match(appJs, /function updateInspectorSpecsInPlace\(/);
+  assert.match(appJs, /tr\.tabIndex\s*=\s*0/);
+});

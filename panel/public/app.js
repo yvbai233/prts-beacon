@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "2.2.0";
+  const APP_VERSION = "3.0.0";
   const UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000;
   const RANGE_CACHE_TTL_MS = 30 * 1000;
   const OFFLINE_THRESHOLD_MS = 20000;
@@ -44,13 +44,24 @@
     rangeHistoryCache: new Map(),
     rangeInFlightKeys: new Set(),
     rangeSwapTimer: null,
-    inspectorHistoryPushed: false,
+    pendingRangeArrival: null,
+    activeMobileHistorySheet: null,
     pendingHistoryBack: 0,
     inspectorAnimToken: 0,
     inspectorClosing: false,
     inspectorCleanup: null,
     inspectorSwapTimer: null,
-    dragSnapTimer: null,
+    toolPanelClosing: new Map(),
+    toolPanelAnimTokens: new Map(),
+    toolPanelCleanups: new Map(),
+    isSheetDragging: false,
+    isChartScrubbing: false,
+    pendingInspectorSync: false,
+    lockedScrollY: 0,
+    isBodyScrollLocked: false,
+    lastFocusedBeforeOverlay: null,
+    renderScheduled: false,
+    renderRafId: null,
     pendingListCascade: false,
     localeFadeTimer: null,
     themeTransitionToken: 0,
@@ -83,6 +94,10 @@
     removeErrorState: { key: "removePrompt", vars: null },
     hotReloadScheduled: false,
     hotReloadVersion: "",
+    chartScrubModel: null,
+    activeScrubIndex: null,
+    activeScrubChartKey: null,
+    lastHoverClientX: null,
   };
 
   const els = {
@@ -98,7 +113,10 @@
     reloadBanner: document.getElementById("reload-banner"),
     reloadMsg: document.getElementById("reload-msg"),
     setupBanner: document.getElementById("setup-banner"),
+    overlayBackdrop: document.getElementById("overlay-backdrop"),
     updatePanel: document.getElementById("update-panel"),
+    updateHandle: document.getElementById("update-handle"),
+    updateBody: document.getElementById("update-body"),
     updateRefreshBtn: document.getElementById("update-refresh-btn"),
     updateCloseBtn: document.getElementById("update-close-btn"),
     updatePanelStatus: document.getElementById("update-panel-status"),
@@ -112,6 +130,8 @@
     triggerPanelBtn: document.getElementById("trigger-panel-btn"),
     updateFeedback: document.getElementById("update-feedback"),
     deployPanel: document.getElementById("deploy-panel"),
+    deployHandle: document.getElementById("deploy-handle"),
+    deployBody: document.getElementById("deploy-body"),
     deployCloseBtn: document.getElementById("deploy-close-btn"),
     deployNameInput: document.getElementById("deploy-name"),
     deployGroupInput: document.getElementById("deploy-group"),
@@ -136,6 +156,8 @@
     aggNet: document.getElementById("agg-net"),
     aggTraffic: document.getElementById("agg-traffic"),
     aggTrafficSum: document.getElementById("agg-traffic-sum"),
+    groupTabsMask: document.getElementById("group-tabs-mask"),
+    groupTabsShell: document.getElementById("group-tabs-shell"),
     groupTabs: document.getElementById("group-tabs"),
     searchInput: document.getElementById("search-input"),
     authBanner: document.getElementById("auth-banner"),
@@ -149,12 +171,16 @@
     copySnippetBtn: document.getElementById("copy-snippet-btn"),
     mobileBackdrop: document.getElementById("mobile-backdrop"),
     inspector: document.getElementById("inspector"),
+    inspChrome: document.getElementById("insp-chrome"),
+    inspBody: document.getElementById("insp-body"),
     inspHandle: document.getElementById("insp-handle"),
     inspScan: document.getElementById("insp-scan"),
     inspDot: document.getElementById("insp-dot"),
     inspName: document.getElementById("insp-name"),
     inspGroup: document.getElementById("insp-group"),
     inspSub: document.getElementById("insp-sub"),
+    inspPrev: document.getElementById("insp-prev"),
+    inspNext: document.getElementById("insp-next"),
     inspClose: document.getElementById("insp-close"),
     inspRemoveToggle: document.getElementById("insp-remove-toggle"),
     removeForm: document.getElementById("remove-form"),
@@ -167,6 +193,8 @@
     chartPingLegend: document.getElementById("chart-ping-legend"),
     chartRangeTabs: document.getElementById("chart-range-tabs"),
     chartsGrid: typeof document.querySelector === "function" ? document.querySelector(".charts-grid") : null,
+    chartLoadingPill: document.getElementById("chart-loading-pill"),
+    chartScrubTooltip: document.getElementById("chart-scrub-tooltip"),
     inspSpecs: document.getElementById("insp-specs"),
   };
 
@@ -228,6 +256,22 @@
     if (diffSec < 3600) return t("agoMins", { n: Math.floor(diffSec / 60) });
     if (diffSec < 86400) return t("agoHours", { n: Math.floor(diffSec / 3600) });
     return t("agoDays", { n: Math.floor(diffSec / 86400) });
+  }
+
+  function formatChartTimestamp(rawTs, range) {
+    const num = Number(rawTs);
+    if (!Number.isFinite(num) || num <= 0) return "--:--:--";
+    const ms = num < 1e12 ? num * 1000 : num;
+    const d = new Date(ms);
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    const ss = String(d.getSeconds()).padStart(2, "0");
+    if (range === "6h" || range === "24h") {
+      const mo = String(d.getMonth() + 1).padStart(2, "0");
+      const da = String(d.getDate()).padStart(2, "0");
+      return `${mo}-${da} ${hh}:${mm}`;
+    }
+    return `${hh}:${mm}:${ss}`;
   }
 
   function isOnline(node) {
@@ -375,46 +419,52 @@
 
     els.updateBtn.classList.toggle("has-update", hasAnyUpdate);
     if (panelHasUpdate && latestVer) {
-      els.updateBtn.textContent = `v${APP_VERSION} -> v${latestVer}`;
+      setTextIfChanged(els.updateBtn, `v${APP_VERSION} -> v${latestVer}`);
     } else if (outdatedCount > 0 && latestVer) {
-      els.updateBtn.textContent = t("updateBtnProbesReady", { version: APP_VERSION });
+      setTextIfChanged(els.updateBtn, t("updateBtnProbesReady", { version: APP_VERSION }));
     } else {
-      els.updateBtn.textContent = `v${APP_VERSION}`;
+      setTextIfChanged(els.updateBtn, `v${APP_VERSION}`);
     }
 
     if (els.updatePanelStatus) {
+      let nextStatus = "";
       if (state.updateChecking && !status) {
-        els.updatePanelStatus.textContent = t("updateStatusChecking", { version: APP_VERSION });
+        nextStatus = t("updateStatusChecking", { version: APP_VERSION });
       } else if (status && status.latest_version) {
-        els.updatePanelStatus.textContent = panelHasUpdate
+        nextStatus = panelHasUpdate
           ? t("updateStatusAvailable", { version: APP_VERSION, latest: status.latest_version })
           : t("updateStatusLatest", { version: APP_VERSION, latest: status.latest_version });
       } else if (status && status.error) {
-        els.updatePanelStatus.textContent = t("updateStatusError", {
+        nextStatus = t("updateStatusError", {
           version: APP_VERSION,
           error: status.error,
         });
       } else {
-        els.updatePanelStatus.textContent = t("updateStatusWaiting", { version: APP_VERSION });
+        nextStatus = t("updateStatusWaiting", { version: APP_VERSION });
       }
+      setTextIfChanged(els.updatePanelStatus, nextStatus);
     }
 
     if (els.updateReleaseLink && status && status.release_url) {
-      els.updateReleaseLink.href = status.release_url;
+      if (els.updateReleaseLink.href !== status.release_url) {
+        els.updateReleaseLink.href = status.release_url;
+      }
     }
 
     if (els.updatePanelMode) {
+      let nextMode = "";
       if (!status) {
-        els.updatePanelMode.textContent = t("updateModeDetecting");
+        nextMode = t("updateModeDetecting");
       } else if (status.panel_update_mode === "self-update") {
-        els.updatePanelMode.textContent = status.panel_auto_update_cron
+        nextMode = status.panel_auto_update_cron
           ? t("updateModeSelfCronOn")
           : t("updateModeSelfCronOff");
       } else if (status.panel_update_mode === "github-actions") {
-        els.updatePanelMode.textContent = t("updateModeActions");
+        nextMode = t("updateModeActions");
       } else {
-        els.updatePanelMode.textContent = t("updateModeNone");
+        nextMode = t("updateModeNone");
       }
+      setTextIfChanged(els.updatePanelMode, nextMode);
     }
 
     if (els.updatePanelLast) {
@@ -431,11 +481,14 @@
             : t("updateLastLatest");
         const triggerLabel =
           last.trigger === "cron" ? t("updateTriggerCron") : t("updateTriggerManual");
-        els.updatePanelLast.textContent = t("updateLastRecord", {
-          trigger: triggerLabel,
-          ago: formatAgo(last.ts),
-          verb,
-        });
+        setTextIfChanged(
+          els.updatePanelLast,
+          t("updateLastRecord", {
+            trigger: triggerLabel,
+            ago: formatAgo(last.ts),
+            verb,
+          })
+        );
         els.updatePanelLast.hidden = false;
       } else {
         els.updatePanelLast.hidden = true;
@@ -444,7 +497,7 @@
 
     if (els.updateProbeStatus) {
       if (onlineNodes.length === 0) {
-        els.updateProbeStatus.textContent = t("updateProbeEmpty");
+        setTextIfChanged(els.updateProbeStatus, t("updateProbeEmpty"));
       } else {
         const dist = Array.from(versionCounts.entries())
           .map(([ver, cnt]) => `${ver} ×${cnt}`)
@@ -455,23 +508,26 @@
             : latestVer
             ? t("updateProbeSynced")
             : "";
-        els.updateProbeStatus.textContent = t("updateProbeSummary", {
-          count: onlineNodes.length,
-          dist,
-          tail,
-        });
+        setTextIfChanged(
+          els.updateProbeStatus,
+          t("updateProbeSummary", {
+            count: onlineNodes.length,
+            dist,
+            tail,
+          })
+        );
       }
     }
 
     if (els.triggerPanelBtn && status) {
       if (status.panel_update_mode === "self-update") {
-        els.triggerPanelBtn.textContent = t("triggerPanelBtnSelf");
+        setTextIfChanged(els.triggerPanelBtn, t("triggerPanelBtnSelf"));
         els.triggerPanelBtn.title = t("triggerPanelTitleSelf");
       } else if (status.panel_update_mode === "github-actions") {
-        els.triggerPanelBtn.textContent = t("triggerPanelBtnActions");
+        setTextIfChanged(els.triggerPanelBtn, t("triggerPanelBtnActions"));
         els.triggerPanelBtn.title = t("triggerPanelTitleActions");
       } else {
-        els.triggerPanelBtn.textContent = t("triggerPanelBtnNone");
+        setTextIfChanged(els.triggerPanelBtn, t("triggerPanelBtnNone"));
         els.triggerPanelBtn.title = t("triggerPanelTitleNone");
       }
     }
@@ -519,13 +575,6 @@
     return (
       typeof window.matchMedia === "function" &&
       window.matchMedia("(max-width: 720px)").matches
-    );
-  }
-
-  function isTabletStackedViewport() {
-    return (
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(max-width: 1160px)").matches
     );
   }
 
@@ -651,7 +700,7 @@
       void el.offsetHeight;
 
       el.style.transition =
-        "height 320ms var(--ease-spring), margin-top 320ms var(--ease-spring), padding-top 320ms var(--ease-spring), padding-bottom 320ms var(--ease-spring), border-top-width 320ms var(--ease-spring), border-bottom-width 320ms var(--ease-spring), opacity 240ms var(--ease-out), transform 320ms var(--ease-spring)";
+        "height 300ms var(--ease-spring), margin-top 300ms var(--ease-spring), padding-top 300ms var(--ease-spring), padding-bottom 300ms var(--ease-spring), border-top-width 300ms var(--ease-spring), border-bottom-width 300ms var(--ease-spring), opacity 220ms var(--ease-out), transform 300ms var(--ease-spring)";
       el.style.height = `${endHeight}px`;
       el.style.marginTop = endMarginTop;
       el.style.paddingTop = endPadTop;
@@ -682,7 +731,7 @@
       };
       el._animCleanup = cleanup;
       el.addEventListener("transitionend", onEnd);
-      timer = setTimeout(finish, 380);
+      timer = setTimeout(finish, 360);
       return;
     }
 
@@ -750,17 +799,250 @@
     timer = setTimeout(finish, 300);
   }
 
-  function resetInspectorDragStyle() {
-    if (els.inspector) {
-      if (els.inspector.style) {
-        els.inspector.style.transform = "";
-        els.inspector.style.transition = "";
-      }
-      els.inspector.classList.remove("is-dragging");
+  /* Sliding Spring Pill / Thumb Controller */
+  function ensureSegThumb(container) {
+    if (!container || typeof container.querySelector !== "function") return null;
+    let thumb = container.querySelector(":scope > .seg-thumb");
+    if (!thumb && typeof document !== "undefined" && typeof document.createElement === "function") {
+      thumb = document.createElement("span");
+      thumb.className = "seg-thumb";
+      thumb.setAttribute("aria-hidden", "true");
+      container.appendChild(thumb);
     }
-    if (els.mobileBackdrop && els.mobileBackdrop.style) {
-      els.mobileBackdrop.style.opacity = "";
-      els.mobileBackdrop.style.transition = "";
+    return thumb;
+  }
+
+  function syncSlidingThumb(container, activeSelector, opts = {}) {
+    if (!container || typeof container.querySelector !== "function") return;
+    const activeEl = container.querySelector(activeSelector);
+    const thumb = ensureSegThumb(container);
+    if (!thumb || !activeEl) {
+      if (thumb && thumb.style) {
+        thumb.style.opacity = "0";
+      }
+      return;
+    }
+
+    const cw = container.clientWidth || 0;
+    const aw = activeEl.offsetWidth || 0;
+    const ah = activeEl.offsetHeight || 0;
+    if (cw <= 0 || aw <= 0 || ah <= 0) return;
+
+    const ax = activeEl.offsetLeft || 0;
+    const ay = activeEl.offsetTop || 0;
+    const immediate = Boolean(opts.immediate || !container._thumbInit || prefersReducedMotion());
+
+    if (immediate) {
+      thumb.style.transition = "none";
+    }
+    thumb.style.opacity = "";
+    thumb.style.width = `${aw}px`;
+    thumb.style.height = `${ah}px`;
+    thumb.style.transform = `translate3d(${ax}px, ${ay}px, 0)`;
+
+    container.classList.add("has-sliding-thumb", "is-thumb-ready");
+    container._thumbInit = true;
+
+    if (immediate) {
+      void thumb.offsetWidth;
+      thumb.style.transition = "";
+    }
+  }
+
+  function syncThemeThumb(opts = {}) {
+    syncSlidingThumb(els.themeSwitch, '.theme-opt[aria-pressed="true"]', opts);
+  }
+
+  function syncChartRangeThumb(opts = {}) {
+    syncSlidingThumb(els.chartRangeTabs, '.range-opt[aria-pressed="true"]', opts);
+  }
+
+  function syncGroupTabsThumb(opts = {}) {
+    syncSlidingThumb(els.groupTabs, '.group-tab[aria-selected="true"]', opts);
+  }
+
+  function syncAllSlidingThumbs(opts = {}) {
+    syncThemeThumb(opts);
+    syncGroupTabsThumb(opts);
+    if (els.inspector && !els.inspector.hidden && !state.inspectorClosing) {
+      syncChartRangeThumb(opts);
+    }
+  }
+
+  function updateGroupTabsOverflowMask() {
+    if (!els.groupTabsShell || !els.groupTabsMask) return;
+    const sl = els.groupTabsShell.scrollLeft || 0;
+    const maxScroll = Math.max(
+      0,
+      (els.groupTabsShell.scrollWidth || 0) - (els.groupTabsShell.clientWidth || 0)
+    );
+    els.groupTabsMask.setAttribute("data-overflow-left", sl > 4 ? "true" : "false");
+    els.groupTabsMask.setAttribute("data-overflow-right", maxScroll - sl > 4 ? "true" : "false");
+  }
+
+  function centerActiveGroupTab(btn) {
+    if (!els.groupTabsShell || !btn) return;
+    const cw = els.groupTabsShell.clientWidth || 0;
+    const sw = els.groupTabsShell.scrollWidth || 0;
+    if (sw <= cw + 2 || typeof els.groupTabsShell.scrollTo !== "function") return;
+    const target = Math.max(
+      0,
+      Math.min(sw - cw, (btn.offsetLeft || 0) - (cw - (btn.offsetWidth || 0)) / 2)
+    );
+    try {
+      els.groupTabsShell.scrollTo({
+        left: target,
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+      });
+    } catch {
+      els.groupTabsShell.scrollLeft = target;
+    }
+  }
+
+  if (els.groupTabsShell) {
+    els.groupTabsShell.addEventListener("scroll", updateGroupTabsOverflowMask, { passive: true });
+  }
+
+  /* Overlay Scroll Lock, Mobile History & Shell Depth Scale */
+  function isToolPanelOpen(panelEl) {
+    return Boolean(panelEl && !panelEl.hidden && !panelEl.classList.contains("is-closing"));
+  }
+
+  function isToolPanelOpenOrClosing(panelEl) {
+    return Boolean(panelEl && !panelEl.hidden);
+  }
+
+  function getOpenToolPanelKey() {
+    if (isToolPanelOpen(els.deployPanel)) return "deploy";
+    if (isToolPanelOpen(els.updatePanel)) return "update";
+    return null;
+  }
+
+  function getToolPanelEl(kind) {
+    return kind === "deploy" ? els.deployPanel : kind === "update" ? els.updatePanel : null;
+  }
+
+  function getToolPanelBodyEl(kind) {
+    return kind === "deploy" ? els.deployBody : kind === "update" ? els.updateBody : null;
+  }
+
+  function syncOverlayScrollAndDepth() {
+    const mobile = isMobileViewport();
+    const inspectorActive = Boolean(state.selectedId && state.nodes.has(state.selectedId) && !state.inspectorClosing);
+    const inspectorVisible = Boolean(
+      (state.selectedId && state.nodes.has(state.selectedId)) || state.inspectorClosing
+    );
+    const deployOpen = isToolPanelOpen(els.deployPanel);
+    const updateOpen = isToolPanelOpen(els.updatePanel);
+    const deployVisible = isToolPanelOpenOrClosing(els.deployPanel);
+    const updateVisible = isToolPanelOpenOrClosing(els.updatePanel);
+
+    const anyMobileVisible = mobile && (inspectorVisible || deployVisible || updateVisible);
+    const anyMobileEngaged = mobile && (inspectorActive || deployOpen || updateOpen);
+
+    if (typeof document !== "undefined" && document.body && document.documentElement) {
+      if (anyMobileVisible && !state.isBodyScrollLocked) {
+        state.lockedScrollY =
+          typeof window !== "undefined"
+            ? window.scrollY || window.pageYOffset || 0
+            : 0;
+        state.isBodyScrollLocked = true;
+        document.documentElement.classList.add("has-sheet-lock");
+        document.body.classList.add("has-mobile-sheet");
+        document.body.style.top = `-${state.lockedScrollY}px`;
+        if (els.shell && els.shell.style) {
+          const vh = typeof window !== "undefined" ? window.innerHeight || 720 : 720;
+          els.shell.style.transformOrigin = `50% ${state.lockedScrollY + Math.round(vh * 0.42)}px`;
+        }
+      } else if (!anyMobileVisible && state.isBodyScrollLocked) {
+        state.isBodyScrollLocked = false;
+        document.documentElement.classList.remove("has-sheet-lock");
+        document.body.classList.remove("has-mobile-sheet");
+        document.body.style.top = "";
+        if (els.shell && els.shell.style) {
+          els.shell.classList.remove("is-sheet-depth");
+          els.shell.style.transform = "";
+          els.shell.style.transition = "";
+          els.shell.style.transformOrigin = "";
+        }
+        if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+          window.scrollTo(0, state.lockedScrollY || 0);
+        }
+      }
+    }
+
+    if (els.shell && els.shell.classList) {
+      if (anyMobileEngaged && !prefersReducedMotion()) {
+        if (!state.isSheetDragging) {
+          if (els.shell.style) {
+            els.shell.style.transition = "";
+            els.shell.style.transform = "";
+          }
+          els.shell.classList.add("is-sheet-depth");
+        }
+      } else if (!state.isSheetDragging) {
+        els.shell.classList.remove("is-sheet-depth");
+        if (els.shell.style) {
+          const hadDragTransform = Boolean(els.shell.style.transform);
+          els.shell.style.transition = "";
+          if (hadDragTransform) {
+            void els.shell.offsetWidth;
+          }
+          els.shell.style.transform = "";
+        }
+      }
+    }
+  }
+
+  function pushMobileHistory(sheetKind) {
+    if (
+      !isMobileViewport() ||
+      typeof history === "undefined" ||
+      typeof history.pushState !== "function"
+    ) {
+      return;
+    }
+    if (state.activeMobileHistorySheet) {
+      state.activeMobileHistorySheet = sheetKind;
+      return;
+    }
+    try {
+      history.pushState({ prtsSheet: sheetKind }, "");
+      state.activeMobileHistorySheet = sheetKind;
+    } catch {
+      // Ignore restricted history state
+    }
+  }
+
+  function popMobileHistory(opts = {}) {
+    if (opts.keepHistory || opts.fromPopstate || !state.activeMobileHistorySheet) {
+      if (opts.fromPopstate) {
+        state.activeMobileHistorySheet = null;
+      }
+      return;
+    }
+    state.activeMobileHistorySheet = null;
+    if (typeof history !== "undefined" && typeof history.back === "function") {
+      state.pendingHistoryBack++;
+      try {
+        history.back();
+      } catch {
+        state.pendingHistoryBack = Math.max(0, state.pendingHistoryBack - 1);
+      }
+    }
+  }
+
+  function resetSheetDragStyle(sheetEl, backdropEl) {
+    if (sheetEl) {
+      if (sheetEl.style) {
+        sheetEl.style.transform = "";
+        sheetEl.style.transition = "";
+      }
+      sheetEl.classList.remove("is-dragging");
+    }
+    if (backdropEl && backdropEl.style) {
+      backdropEl.style.opacity = "";
+      backdropEl.style.transition = "";
     }
   }
 
@@ -774,7 +1056,7 @@
   function finishCloseInspectorNow() {
     clearInspectorTransitionListeners();
     state.inspectorClosing = false;
-    resetInspectorDragStyle();
+    resetSheetDragStyle(els.inspector, els.mobileBackdrop);
     if (els.inspector) {
       els.inspector.classList.remove("is-entering", "is-closing", "is-open", "is-swapping");
       els.inspector.hidden = true;
@@ -789,23 +1071,18 @@
     if (els.chartsGrid && els.chartsGrid.classList) {
       els.chartsGrid.classList.remove("is-range-loading", "is-range-swapping");
     }
-    if (typeof document !== "undefined" && document.body && document.body.classList) {
-      document.body.classList.remove("has-mobile-sheet");
+    if (els.chartLoadingPill) {
+      els.chartLoadingPill.hidden = true;
     }
+    clearChartScrub();
+    syncOverlayScrollAndDepth();
   }
 
-  function syncMobileSheetState() {
-    if (state.inspectorClosing) {
-      if (!isMobileViewport() && els.mobileBackdrop && !els.mobileBackdrop.hidden) {
-        finishCloseInspectorNow();
-      }
-      return;
-    }
-    const sheetOpen = Boolean(
-      state.selectedId && state.nodes.has(state.selectedId) && isMobileViewport()
-    );
+  function syncInspectorBackdropState() {
+    if (state.inspectorClosing) return;
+    const isOpen = Boolean(state.selectedId && state.nodes.has(state.selectedId));
     if (els.mobileBackdrop) {
-      if (sheetOpen) {
+      if (isOpen) {
         const wasHidden = els.mobileBackdrop.hidden;
         els.mobileBackdrop.hidden = false;
         if (wasHidden && els.inspector && els.inspector.classList.contains("is-open")) {
@@ -817,45 +1094,213 @@
         els.mobileBackdrop.classList.remove("is-open", "is-closing");
       }
     }
-    if (typeof document !== "undefined" && document.body && document.body.classList) {
-      document.body.classList.toggle("has-mobile-sheet", sheetOpen);
-    }
-    if (!sheetOpen) {
-      resetInspectorDragStyle();
+    syncOverlayScrollAndDepth();
+  }
+
+  function clearToolPanelCleanup(kind) {
+    const fn = state.toolPanelCleanups.get(kind);
+    if (typeof fn === "function") {
+      fn();
+      state.toolPanelCleanups.delete(kind);
     }
   }
 
-  function scrollPanelIntoViewOnCompact(panelEl) {
-    if (
-      panelEl &&
-      isTabletStackedViewport() &&
-      typeof panelEl.scrollIntoView === "function"
-    ) {
-      try {
-        panelEl.scrollIntoView({
-          behavior: prefersReducedMotion() ? "auto" : "smooth",
-          block: "nearest",
-        });
-      } catch {
-        panelEl.scrollIntoView();
+  function syncOverlayBackdropState() {
+    if (!els.overlayBackdrop) return;
+    const anyOpen = isToolPanelOpen(els.deployPanel) || isToolPanelOpen(els.updatePanel);
+    const anyClosing =
+      state.toolPanelClosing.get("deploy") || state.toolPanelClosing.get("update");
+    if (anyOpen) {
+      els.overlayBackdrop.hidden = false;
+      els.overlayBackdrop.classList.remove("is-closing");
+      els.overlayBackdrop.classList.add("is-open");
+    } else if (anyClosing) {
+      els.overlayBackdrop.classList.remove("is-open");
+      els.overlayBackdrop.classList.add("is-closing");
+    } else {
+      els.overlayBackdrop.hidden = true;
+      els.overlayBackdrop.classList.remove("is-open", "is-closing");
+    }
+  }
+
+  function finishCloseToolPanelNow(kind) {
+    clearToolPanelCleanup(kind);
+    state.toolPanelClosing.set(kind, false);
+    const panelEl = getToolPanelEl(kind);
+    resetSheetDragStyle(panelEl, els.overlayBackdrop);
+    if (panelEl) {
+      panelEl.classList.remove("is-entering", "is-closing", "is-open");
+      panelEl.hidden = true;
+    }
+    syncOverlayBackdropState();
+    syncOverlayScrollAndDepth();
+  }
+
+  function openToolPanel(kind) {
+    const panelEl = getToolPanelEl(kind);
+    if (!panelEl) return;
+    const otherKind = kind === "deploy" ? "update" : "deploy";
+    if (isToolPanelOpenOrClosing(getToolPanelEl(otherKind))) {
+      closeToolPanel(otherKind, { immediate: true, keepHistory: true });
+    }
+    if (state.selectedId || state.inspectorClosing) {
+      closeInspector({ immediate: true, keepHistory: true });
+    }
+
+    if (kind === "update") {
+      ensureUpdatePollStarted();
+      renderUpdateCenter();
+    } else if (kind === "deploy") {
+      renderDeploySnippets();
+    }
+
+    if (!state.lastFocusedBeforeOverlay && typeof document !== "undefined") {
+      state.lastFocusedBeforeOverlay = document.activeElement || null;
+    }
+
+    clearToolPanelCleanup(kind);
+    const token = (state.toolPanelAnimTokens.get(kind) || 0) + 1;
+    state.toolPanelAnimTokens.set(kind, token);
+    state.toolPanelClosing.set(kind, false);
+    resetSheetDragStyle(panelEl, els.overlayBackdrop);
+
+    pushMobileHistory(kind);
+
+    if (els.overlayBackdrop) {
+      els.overlayBackdrop.hidden = false;
+      if (prefersReducedMotion()) {
+        els.overlayBackdrop.classList.remove("is-closing");
+        els.overlayBackdrop.classList.add("is-open");
+      } else {
+        els.overlayBackdrop.classList.remove("is-open", "is-closing");
       }
     }
+
+    if (prefersReducedMotion()) {
+      panelEl.classList.remove("is-entering", "is-closing");
+      panelEl.hidden = false;
+      panelEl.classList.add("is-open");
+    } else {
+      panelEl.classList.remove("is-open", "is-closing");
+      panelEl.classList.add("is-entering");
+      panelEl.hidden = false;
+      void panelEl.offsetHeight;
+      panelEl.classList.remove("is-entering");
+      panelEl.classList.add("is-open");
+      if (els.overlayBackdrop) {
+        els.overlayBackdrop.classList.remove("is-closing");
+        els.overlayBackdrop.classList.add("is-open");
+      }
+    }
+
+    const bodyEl = getToolPanelBodyEl(kind);
+    if (bodyEl) {
+      bodyEl.scrollTop = 0;
+    }
+    syncOverlayScrollAndDepth();
+  }
+
+  function closeToolPanel(kind, opts = {}) {
+    const panelEl = getToolPanelEl(kind);
+    if (!panelEl || panelEl.hidden) {
+      state.toolPanelClosing.set(kind, false);
+      return;
+    }
+    if (state.toolPanelClosing.get(kind) && !opts.immediate) return;
+
+    const restoreTarget = opts.restoreFocus ? state.lastFocusedBeforeOverlay : null;
+    if (!opts.keepHistory) {
+      state.lastFocusedBeforeOverlay = null;
+    }
+    popMobileHistory(opts);
+
+    const token = (state.toolPanelAnimTokens.get(kind) || 0) + 1;
+    state.toolPanelAnimTokens.set(kind, token);
+
+    const canAnimateExit =
+      !opts.immediate &&
+      !prefersReducedMotion() &&
+      typeof panelEl.addEventListener === "function";
+
+    if (!canAnimateExit) {
+      finishCloseToolPanelNow(kind);
+      if (restoreTarget && typeof restoreTarget.focus === "function" && restoreTarget.isConnected) {
+        restoreTarget.focus();
+      }
+      return;
+    }
+
+    clearToolPanelCleanup(kind);
+    state.toolPanelClosing.set(kind, true);
+    panelEl.classList.remove("is-dragging", "is-entering");
+
+    const exitDurationMs =
+      opts.fromDrag && typeof opts.exitDurationMs === "number"
+        ? opts.exitDurationMs
+        : isMobileViewport()
+        ? 280
+        : 240;
+
+    if (opts.fromDrag) {
+      if (panelEl.style) {
+        panelEl.style.transition = `transform ${exitDurationMs}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+      }
+      if (els.overlayBackdrop && els.overlayBackdrop.style) {
+        els.overlayBackdrop.style.transition = `opacity ${exitDurationMs}ms ease`;
+      }
+      void panelEl.offsetHeight;
+      if (panelEl.style) {
+        panelEl.style.transform = "translate3d(0, calc(100% + 16px), 0)";
+      }
+      if (els.overlayBackdrop && els.overlayBackdrop.style) {
+        els.overlayBackdrop.style.opacity = "0";
+      }
+    } else {
+      resetSheetDragStyle(panelEl, els.overlayBackdrop);
+    }
+
+    panelEl.classList.remove("is-open");
+    panelEl.classList.add("is-closing");
+    syncOverlayBackdropState();
+    syncOverlayScrollAndDepth();
+
+    let timer = null;
+    const onEnd = (e) => {
+      if (
+        e.target !== panelEl ||
+        (e.propertyName !== "transform" && e.propertyName !== "opacity")
+      ) {
+        return;
+      }
+      finish();
+    };
+    const cleanup = () => {
+      panelEl.removeEventListener("transitionend", onEnd);
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+    const finish = () => {
+      if (state.toolPanelAnimTokens.get(kind) !== token) return;
+      finishCloseToolPanelNow(kind);
+      if (restoreTarget && typeof restoreTarget.focus === "function" && restoreTarget.isConnected) {
+        restoreTarget.focus();
+      }
+    };
+    state.toolPanelCleanups.set(kind, cleanup);
+    panelEl.addEventListener("transitionend", onEnd);
+    timer = setTimeout(finish, exitDurationMs + 50);
   }
 
   function toggleUpdatePanel(forceOpen) {
     if (!els.updatePanel) return;
     const nextOpen =
-      typeof forceOpen === "boolean" ? forceOpen : !isCollapsibleOpen(els.updatePanel);
+      typeof forceOpen === "boolean" ? forceOpen : !isToolPanelOpen(els.updatePanel);
     if (nextOpen) {
-      if (els.deployPanel && isCollapsibleOpen(els.deployPanel)) {
-        setCollapsibleOpen(els.deployPanel, false);
-      }
-      ensureUpdatePollStarted();
-      renderUpdateCenter();
-      setCollapsibleOpen(els.updatePanel, true);
-      scrollPanelIntoViewOnCompact(els.updatePanel);
+      openToolPanel("update");
     } else {
-      setCollapsibleOpen(els.updatePanel, false);
+      closeToolPanel("update");
     }
   }
 
@@ -952,13 +1397,26 @@
     });
   }
 
+  function isClockVisible() {
+    if (!els.sysClock) return false;
+    if (typeof document !== "undefined" && document.hidden) return false;
+    if (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(max-width: 520px)").matches
+    ) {
+      return false;
+    }
+    return true;
+  }
+
   function updateClock() {
-    if (!els.sysClock) return;
+    if (!isClockVisible()) return;
     const now = new Date();
     const hh = String(now.getHours()).padStart(2, "0");
     const mm = String(now.getMinutes()).padStart(2, "0");
     const ss = String(now.getSeconds()).padStart(2, "0");
-    els.sysClock.textContent = `SYS // ${hh}:${mm}:${ss}`;
+    setTextIfChanged(els.sysClock, `SYS // ${hh}:${mm}:${ss}`);
   }
   updateClock();
   setInterval(updateClock, 1000);
@@ -1058,8 +1516,8 @@
 
   function renderDeploySnippets() {
     const cmd = buildProbeInstallCommand();
-    if (els.podmanSnippet) els.podmanSnippet.textContent = cmd;
-    if (els.deploySnippet) els.deploySnippet.textContent = cmd;
+    if (els.podmanSnippet) setTextIfChanged(els.podmanSnippet, cmd);
+    if (els.deploySnippet) setTextIfChanged(els.deploySnippet, cmd);
   }
 
   async function copyWithFeedback(text, btn, idleLabelKey) {
@@ -1091,16 +1549,11 @@
   function toggleDeployPanel(forceOpen) {
     if (!els.deployPanel) return;
     const nextOpen =
-      typeof forceOpen === "boolean" ? forceOpen : !isCollapsibleOpen(els.deployPanel);
+      typeof forceOpen === "boolean" ? forceOpen : !isToolPanelOpen(els.deployPanel);
     if (nextOpen) {
-      if (els.updatePanel && isCollapsibleOpen(els.updatePanel)) {
-        setCollapsibleOpen(els.updatePanel, false);
-      }
-      renderDeploySnippets();
-      setCollapsibleOpen(els.deployPanel, true);
-      scrollPanelIntoViewOnCompact(els.deployPanel);
+      openToolPanel("deploy");
     } else {
-      setCollapsibleOpen(els.deployPanel, false);
+      closeToolPanel("deploy");
     }
   }
 
@@ -1131,7 +1584,7 @@
   }
   function syncDeployMirrorControls(immediate = false) {
     const useCn = Boolean(els.deployCnMirrorCheck?.checked);
-    const opts = { immediate: immediate || !isCollapsibleOpen(els.deployPanel) };
+    const opts = { immediate: immediate || !isToolPanelOpen(els.deployPanel) };
     const isCustom = useCn && els.deployMirrorSelect?.value === "custom";
     const mirrorWasOpen = isCollapsibleOpen(els.deployMirrorWrap);
     if (useCn && !mirrorWasOpen) {
@@ -1212,7 +1665,7 @@
     state.wsState = stateName;
     state.wsLabelKey = labelKey;
     els.wsStatus.setAttribute("data-state", stateName);
-    els.wsStatusText.textContent = t(labelKey);
+    setTextIfChanged(els.wsStatusText, t(labelKey));
   }
 
   // Auth banner
@@ -1242,16 +1695,19 @@
   });
 
   // Filtering & Sorting
-  function getSortedFilteredNodes() {
-    const query = state.search.trim().toLowerCase();
+  function getSortedNodes() {
     const list = Array.from(state.nodes.values());
     list.sort((a, b) => {
       const g = a.group.localeCompare(b.group);
       if (g !== 0) return g;
       return a.name.localeCompare(b.name);
     });
+    return list;
+  }
 
-    return list.filter((node) => {
+  function getSortedFilteredNodes() {
+    const query = state.search.trim().toLowerCase();
+    return getSortedNodes().filter((node) => {
       if (state.activeGroup !== "all" && node.group !== state.activeGroup) {
         return false;
       }
@@ -1263,6 +1719,25 @@
         node.os.toLowerCase().includes(query)
       );
     });
+  }
+
+  function getNavigableNodeIds() {
+    const filtered = getSortedFilteredNodes().map((n) => n.id);
+    if (state.selectedId && filtered.includes(state.selectedId)) {
+      return filtered;
+    }
+    return getSortedNodes().map((n) => n.id);
+  }
+
+  function stepInspectorNode(delta) {
+    if (!state.selectedId) return;
+    const ids = getNavigableNodeIds();
+    const idx = ids.indexOf(state.selectedId);
+    if (idx < 0) return;
+    const nextIdx = idx + delta;
+    if (nextIdx >= 0 && nextIdx < ids.length) {
+      openInspector(ids[nextIdx]);
+    }
   }
 
   function renderGroupTabs() {
@@ -1282,7 +1757,12 @@
     const keys = ["all", ...groups];
     const keysSignature = keys.join("\0");
 
+    if (!els.groupTabs) return;
     if (state.renderedGroupKeys !== keysSignature) {
+      const existingThumb =
+        typeof els.groupTabs.querySelector === "function"
+          ? els.groupTabs.querySelector(":scope > .seg-thumb")
+          : null;
       els.groupTabs.innerHTML = keys
         .map((key, idx) => {
           const selected = state.activeGroup === key ? "true" : "false";
@@ -1291,20 +1771,37 @@
           )}" aria-selected="${selected}">${escapeHtml(labels[idx])}</button>`;
         })
         .join("");
+      if (existingThumb && typeof els.groupTabs.appendChild === "function") {
+        els.groupTabs.appendChild(existingThumb);
+      } else {
+        ensureSegThumb(els.groupTabs);
+      }
       state.renderedGroupKeys = keysSignature;
+      syncGroupTabsThumb({ immediate: true });
+      updateGroupTabsOverflowMask();
       return;
     }
 
-    const buttons = els.groupTabs.children;
+    const buttons =
+      typeof els.groupTabs.querySelectorAll === "function"
+        ? els.groupTabs.querySelectorAll(".group-tab")
+        : els.groupTabs.children || [];
+    let thumbDirty = false;
     for (let i = 0; i < keys.length && i < buttons.length; i++) {
       const btn = buttons[i];
       const selected = state.activeGroup === keys[i] ? "true" : "false";
       if (btn.textContent !== labels[i]) {
         btn.textContent = labels[i];
+        thumbDirty = true;
       }
       if (btn.getAttribute("aria-selected") !== selected) {
         btn.setAttribute("aria-selected", selected);
+        thumbDirty = true;
       }
+    }
+    if (thumbDirty) {
+      syncGroupTabsThumb();
+      updateGroupTabsOverflowMask();
     }
   }
 
@@ -1316,15 +1813,16 @@
       state.activeGroup = nextGroup;
       state.pendingListCascade = true;
       render();
+      centerActiveGroupTab(btn);
     }
   });
 
   els.searchInput.addEventListener("input", () => {
     state.search = els.searchInput.value;
-    renderTable();
+    scheduleRender();
   });
 
-  // Inline Sparkline SVG (hard angular polyline + deep navy fill + terminal square point)
+  // Inline Sparkline SVG
   function buildSparklineSvg(points) {
     const w = 72;
     const h = 22;
@@ -1351,6 +1849,12 @@
     </svg>`;
   }
 
+  function setTextIfChanged(el, text) {
+    if (el && el.textContent !== text) {
+      el.textContent = text;
+    }
+  }
+
   function renderAggregate() {
     const all = Array.from(state.nodes.values());
     const online = all.filter(isOnline);
@@ -1364,25 +1868,21 @@
     const rxRate = online.reduce((sum, n) => sum + n.net.rx_rate, 0);
     const txRate = online.reduce((sum, n) => sum + n.net.tx_rate, 0);
 
-    // Total inbound/outbound traffic across all tracked nodes
     const totalRx = all.reduce((sum, n) => sum + (n.net?.rx_total || 0), 0);
     const totalTx = all.reduce((sum, n) => sum + (n.net?.tx_total || 0), 0);
 
     const nb = (s) => String(s).replace(/ /g, "\u00A0");
-    els.aggNodes.textContent = `${online.length} / ${all.length}`;
-    els.aggCpu.textContent = `${avgCpu.toFixed(1)}%`;
-    els.aggMem.textContent = `${nb(formatBytes(memUsed))} / ${nb(formatBytes(memTotal))}`;
-    els.aggNet.textContent = `↓\u00A0${nb(formatRate(rxRate))} · ↑\u00A0${nb(formatRate(txRate))}`;
-    els.aggTraffic.textContent = `↓\u00A0${nb(formatBytes(totalRx))} / ↑\u00A0${nb(formatBytes(totalTx))}`;
-    els.aggTrafficSum.textContent = t("aggTrafficCombined", {
-      total: formatBytes(totalRx + totalTx),
-    });
-  }
-
-  function setTextIfChanged(el, text) {
-    if (el && el.textContent !== text) {
-      el.textContent = text;
-    }
+    setTextIfChanged(els.aggNodes, `${online.length} / ${all.length}`);
+    setTextIfChanged(els.aggCpu, `${avgCpu.toFixed(1)}%`);
+    setTextIfChanged(els.aggMem, `${nb(formatBytes(memUsed))} / ${nb(formatBytes(memTotal))}`);
+    setTextIfChanged(els.aggNet, `↓\u00A0${nb(formatRate(rxRate))} · ↑\u00A0${nb(formatRate(txRate))}`);
+    setTextIfChanged(els.aggTraffic, `↓\u00A0${nb(formatBytes(totalRx))} / ↑\u00A0${nb(formatBytes(totalTx))}`);
+    setTextIfChanged(
+      els.aggTrafficSum,
+      t("aggTrafficCombined", {
+        total: formatBytes(totalRx + totalTx),
+      })
+    );
   }
 
   function setBarFill(barEl, pct, defaultClass = "") {
@@ -1407,6 +1907,7 @@
   function createNodeRow(id) {
     const tr = document.createElement("tr");
     tr.setAttribute("data-id", id);
+    tr.tabIndex = 0;
     const tds = [];
     for (let i = 0; i < 7; i++) {
       const td = document.createElement("td");
@@ -1632,7 +2133,6 @@
       return;
     }
 
-    // Clear empty-filter placeholder row if present
     for (const child of Array.from(els.fleetTbody.children)) {
       if (!child.hasAttribute("data-id")) {
         child.remove();
@@ -1660,6 +2160,9 @@
       t("cardPing"),
       t("cardLoad"),
     ];
+
+    const toRestart = [];
+    const toAnimate = [];
 
     visible.forEach((node, idx) => {
       let tr = state.rowMap.get(node.id);
@@ -1692,9 +2195,24 @@
       }
 
       if (shouldCascadeAll || isNewRow) {
-        triggerRowEnter(tr, idx, shouldCascadeAll && !isNewRow);
+        if (shouldCascadeAll && !isNewRow) {
+          toRestart.push({ tr, idx });
+        }
+        toAnimate.push({ tr, idx });
       }
     });
+
+    if (toAnimate.length > 0 && !prefersReducedMotion()) {
+      for (let i = 0; i < toRestart.length; i++) {
+        toRestart[i].tr.classList.remove("is-row-entering");
+      }
+      if (toRestart.length > 0 && els.fleetTbody) {
+        void els.fleetTbody.offsetWidth;
+      }
+      for (let i = 0; i < toAnimate.length; i++) {
+        triggerRowEnter(toAnimate[i].tr, toAnimate[i].idx, false);
+      }
+    }
   }
 
   function triggerSweepScan() {
@@ -1721,35 +2239,33 @@
 
   function openInspector(id) {
     if (!id || !state.nodes.has(id)) return;
+    if (isToolPanelOpenOrClosing(els.deployPanel)) {
+      closeToolPanel("deploy", { immediate: true, keepHistory: true });
+    }
+    if (isToolPanelOpenOrClosing(els.updatePanel)) {
+      closeToolPanel("update", { immediate: true, keepHistory: true });
+    }
+
     const wasLogicallyOpen = Boolean(state.selectedId);
     const wasClosing = state.inspectorClosing;
     const changed = state.selectedId !== id;
+
+    if (!wasLogicallyOpen && !state.lastFocusedBeforeOverlay && typeof document !== "undefined") {
+      state.lastFocusedBeforeOverlay = document.activeElement || null;
+    }
 
     clearInspectorTransitionListeners();
     state.inspectorAnimToken++;
     state.inspectorClosing = false;
     state.selectedId = id;
+    if (changed) {
+      clearChartScrub();
+      state.pendingRangeArrival = state.chartRange !== "5m" ? `${id}:${state.chartRange}` : null;
+    }
     setCollapsibleOpen(els.removeForm, false, { immediate: true });
-    if (state.dragSnapTimer) {
-      clearTimeout(state.dragSnapTimer);
-      state.dragSnapTimer = null;
-    }
-    resetInspectorDragStyle();
+    resetSheetDragStyle(els.inspector, els.mobileBackdrop);
 
-    if (
-      !wasLogicallyOpen &&
-      isMobileViewport() &&
-      !state.inspectorHistoryPushed &&
-      typeof history !== "undefined" &&
-      typeof history.pushState === "function"
-    ) {
-      try {
-        history.pushState({ prtsSheet: "inspector" }, "");
-        state.inspectorHistoryPushed = true;
-      } catch {
-        // Ignore restricted history state
-      }
-    }
+    pushMobileHistory("inspector");
 
     const shouldAnimateEnter = !wasLogicallyOpen;
     if (shouldAnimateEnter && els.inspector && !prefersReducedMotion()) {
@@ -1788,12 +2304,10 @@
       }
     }
 
-    if (isMobileViewport()) {
-      if (els.inspector && (changed || !wasLogicallyOpen)) {
-        els.inspector.scrollTop = 0;
-      }
-    } else if (isTabletStackedViewport()) {
-      scrollPanelIntoViewOnCompact(els.inspector);
+    syncChartRangeThumb({ immediate: shouldAnimateEnter });
+
+    if (els.inspBody && (changed || !wasLogicallyOpen)) {
+      els.inspBody.scrollTop = 0;
     }
 
     if (changed) {
@@ -1809,18 +2323,19 @@
 
   function closeInspector(opts = {}) {
     if (!state.selectedId && !opts.force) return;
+    const restoreTarget = opts.restoreFocus ? state.lastFocusedBeforeOverlay : null;
+    if (!opts.keepHistory) {
+      state.lastFocusedBeforeOverlay = null;
+    }
     state.selectedId = null;
+    state.pendingRangeArrival = null;
+    clearChartScrub();
     setCollapsibleOpen(els.removeForm, false, { immediate: true });
     if (els.ingestTokenInput) {
       els.ingestTokenInput.value = "";
     }
-    if (state.dragSnapTimer) {
-      clearTimeout(state.dragSnapTimer);
-      state.dragSnapTimer = null;
-    }
 
-    const shouldPopHistory = !opts.fromPopstate && state.inspectorHistoryPushed;
-    state.inspectorHistoryPushed = false;
+    popMobileHistory(opts);
 
     const canAnimateExit =
       !opts.immediate &&
@@ -1834,104 +2349,232 @@
     if (!canAnimateExit) {
       finishCloseInspectorNow();
       render();
+      if (restoreTarget && typeof restoreTarget.focus === "function" && restoreTarget.isConnected) {
+        restoreTarget.focus();
+      }
+      return;
+    }
+
+    clearInspectorTransitionListeners();
+    const token = ++state.inspectorAnimToken;
+    state.inspectorClosing = true;
+
+    renderAggregate();
+    renderGroupTabs();
+    renderTable();
+    renderUpdateCenter();
+    syncOverlayScrollAndDepth();
+
+    const exitDurationMs =
+      opts.fromDrag && typeof opts.exitDurationMs === "number"
+        ? opts.exitDurationMs
+        : isMobileViewport()
+        ? 280
+        : 260;
+
+    els.inspector.classList.remove("is-dragging", "is-entering", "is-swapping");
+    if (opts.fromDrag) {
+      if (els.inspector.style) {
+        els.inspector.style.transition = `transform ${exitDurationMs}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+      }
+      if (els.mobileBackdrop && els.mobileBackdrop.style) {
+        els.mobileBackdrop.style.transition = `opacity ${exitDurationMs}ms ease`;
+      }
+      void els.inspector.offsetHeight;
+      if (els.inspector.style) {
+        els.inspector.style.transform = "translate3d(0, calc(100% + 16px), 0)";
+      }
+      if (els.mobileBackdrop && els.mobileBackdrop.style) {
+        els.mobileBackdrop.style.opacity = "0";
+      }
     } else {
-      clearInspectorTransitionListeners();
-      const token = ++state.inspectorAnimToken;
-      state.inspectorClosing = true;
-
-      renderAggregate();
-      renderGroupTabs();
-      renderTable();
-      renderUpdateCenter();
-
-      els.inspector.classList.remove("is-dragging", "is-entering", "is-swapping");
-      if (opts.fromDrag) {
-        if (els.inspector.style) {
-          els.inspector.style.transition = "none";
-        }
-        if (els.mobileBackdrop && els.mobileBackdrop.style) {
-          els.mobileBackdrop.style.transition = "none";
-        }
-        void els.inspector.offsetHeight;
-        if (els.inspector.style) {
-          els.inspector.style.transition = "";
-          els.inspector.style.transform = "";
-        }
-        if (els.mobileBackdrop && els.mobileBackdrop.style) {
-          els.mobileBackdrop.style.transition = "";
-          els.mobileBackdrop.style.opacity = "";
-        }
-      } else {
-        resetInspectorDragStyle();
-      }
-
-      els.inspector.classList.remove("is-open");
-      els.inspector.classList.add("is-closing");
-      if (els.mobileBackdrop && !els.mobileBackdrop.hidden) {
-        els.mobileBackdrop.classList.remove("is-open");
-        els.mobileBackdrop.classList.add("is-closing");
-      }
-
-      let timer = null;
-      const onEnd = (e) => {
-        if (
-          e.target !== els.inspector ||
-          (e.propertyName !== "transform" && e.propertyName !== "opacity")
-        ) {
-          return;
-        }
-        finish();
-      };
-      const cleanup = () => {
-        els.inspector.removeEventListener("transitionend", onEnd);
-        if (timer !== null) {
-          clearTimeout(timer);
-          timer = null;
-        }
-      };
-      const finish = () => {
-        if (state.inspectorAnimToken !== token) return;
-        finishCloseInspectorNow();
-      };
-      state.inspectorCleanup = cleanup;
-      els.inspector.addEventListener("transitionend", onEnd);
-      timer = setTimeout(finish, isMobileViewport() ? 310 : 280);
+      resetSheetDragStyle(els.inspector, els.mobileBackdrop);
     }
 
-    if (
-      shouldPopHistory &&
-      typeof history !== "undefined" &&
-      typeof history.back === "function"
-    ) {
-      state.pendingHistoryBack++;
-      try {
-        history.back();
-      } catch {
-        state.pendingHistoryBack = Math.max(0, state.pendingHistoryBack - 1);
-      }
+    els.inspector.classList.remove("is-open");
+    els.inspector.classList.add("is-closing");
+    if (els.mobileBackdrop && !els.mobileBackdrop.hidden) {
+      els.mobileBackdrop.classList.remove("is-open");
+      els.mobileBackdrop.classList.add("is-closing");
     }
+
+    let timer = null;
+    const onEnd = (e) => {
+      if (
+        e.target !== els.inspector ||
+        (e.propertyName !== "transform" && e.propertyName !== "opacity")
+      ) {
+        return;
+      }
+      finish();
+    };
+    const cleanup = () => {
+      els.inspector.removeEventListener("transitionend", onEnd);
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+    const finish = () => {
+      if (state.inspectorAnimToken !== token) return;
+      finishCloseInspectorNow();
+      if (restoreTarget && typeof restoreTarget.focus === "function" && restoreTarget.isConnected) {
+        restoreTarget.focus();
+      }
+    };
+    state.inspectorCleanup = cleanup;
+    els.inspector.addEventListener("transitionend", onEnd);
+    timer = setTimeout(finish, exitDurationMs + 50);
   }
 
-  els.fleetTbody.addEventListener("click", (e) => {
-    const row = e.target.closest("tr[data-id]");
-    if (!row) return;
-    const id = row.getAttribute("data-id");
-    if (!id) return;
-    openInspector(id);
-  });
+  // Table row click, keyboard activation & scroll-safe mobile tap feedback
+  if (els.fleetTbody) {
+    els.fleetTbody.addEventListener("click", (e) => {
+      const row = e.target.closest("tr[data-id]");
+      if (!row) return;
+      const id = row.getAttribute("data-id");
+      if (!id) return;
+      openInspector(id);
+    });
 
-  // Tactical hard-angled SVG trend chart (Section 11.2)
+    els.fleetTbody.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const row =
+        e.target && typeof e.target.closest === "function"
+          ? e.target.closest("tr[data-id]")
+          : null;
+      if (!row) return;
+      const id = row.getAttribute("data-id");
+      if (!id) return;
+      if (e.key === " ") e.preventDefault();
+      openInspector(id);
+    });
+
+    let tapRow = null;
+    let tapStartX = 0;
+    let tapStartY = 0;
+    let tapMoved = false;
+    let tapArmTimer = null;
+    let tapReleaseTimer = null;
+
+    const clearTapRow = (immediate) => {
+      if (tapArmTimer !== null) {
+        clearTimeout(tapArmTimer);
+        tapArmTimer = null;
+      }
+      if (!tapRow) return;
+      const row = tapRow;
+      tapRow = null;
+      if (immediate) {
+        row.classList.remove("is-pressed");
+      } else {
+        if (tapReleaseTimer !== null) clearTimeout(tapReleaseTimer);
+        tapReleaseTimer = setTimeout(() => {
+          tapReleaseTimer = null;
+          row.classList.remove("is-pressed");
+        }, 110);
+      }
+    };
+
+    els.fleetTbody.addEventListener(
+      "touchstart",
+      (e) => {
+        if (!isMobileViewport() || !e.touches || e.touches.length !== 1) return;
+        const row =
+          e.target && typeof e.target.closest === "function"
+            ? e.target.closest("tr[data-id]")
+            : null;
+        if (!row) return;
+        clearTapRow(true);
+        tapRow = row;
+        tapStartX = e.touches[0].clientX;
+        tapStartY = e.touches[0].clientY;
+        tapMoved = false;
+        tapArmTimer = setTimeout(() => {
+          tapArmTimer = null;
+          if (tapRow === row && !tapMoved) {
+            row.classList.add("is-pressed");
+          }
+        }, 70);
+      },
+      { passive: true }
+    );
+
+    els.fleetTbody.addEventListener(
+      "touchmove",
+      (e) => {
+        if (!tapRow || !e.touches || e.touches.length !== 1) return;
+        const dx = Math.abs(e.touches[0].clientX - tapStartX);
+        const dy = Math.abs(e.touches[0].clientY - tapStartY);
+        if (dx > 6 || dy > 6) {
+          tapMoved = true;
+          clearTapRow(true);
+        }
+      },
+      { passive: true }
+    );
+
+    els.fleetTbody.addEventListener(
+      "touchend",
+      () => {
+        if (tapRow && !tapMoved) {
+          tapRow.classList.add("is-pressed");
+          clearTapRow(false);
+        } else {
+          clearTapRow(true);
+        }
+      },
+      { passive: true }
+    );
+
+    els.fleetTbody.addEventListener(
+      "touchcancel",
+      () => {
+        clearTapRow(true);
+      },
+      { passive: true }
+    );
+  }
+
+  // Responsive SVG Trend Charts + Apple-Stocks Scrubbing
+  function getChartWidth(svgEl) {
+    if (svgEl && typeof svgEl.clientWidth === "number" && svgEl.clientWidth > 80) {
+      return Math.round(svgEl.clientWidth);
+    }
+    return 420;
+  }
+
+  function ensureChartSvgLayers(svgEl) {
+    if (!svgEl || typeof svgEl.querySelector !== "function") return null;
+    let baseLayer = svgEl.querySelector(":scope > g.chart-base");
+    let hoverLayer = svgEl.querySelector(":scope > g.chart-hover");
+    if (!baseLayer || !hoverLayer) {
+      svgEl.innerHTML = '<g class="chart-base"></g><g class="chart-hover"></g>';
+      svgEl._lastBaseMarkup = "";
+      baseLayer = svgEl.querySelector(":scope > g.chart-base");
+      hoverLayer = svgEl.querySelector(":scope > g.chart-hover");
+    }
+    return { baseLayer, hoverLayer };
+  }
+
   function renderMultiLineChart(svgEl, series, lines, maxVal, formatLabel, options = {}) {
-    const w = 420;
-    const h = 140;
+    if (!svgEl) return null;
+    const w = options.width || getChartWidth(svgEl);
+    const h = 136;
     const padL = 8;
     const padR = 8;
     const padT = 16;
     const padB = 12;
-    const innerW = w - padL - padR;
+    const innerW = Math.max(40, w - padL - padR);
     const innerH = h - padT - padB;
     const baseY = padT + innerH;
     const drawArea = options.area !== false;
+
+    const viewBoxStr = `0 0 ${w} ${h}`;
+    if (svgEl._lastViewBox !== viewBoxStr) {
+      svgEl.setAttribute("viewBox", viewBoxStr);
+      svgEl._lastViewBox = viewBoxStr;
+    }
 
     let svg = [0.25, 0.5, 0.75]
       .map((r) => {
@@ -1981,8 +2624,12 @@
           options.emptyText
         )}</text>`;
       }
-      svgEl.innerHTML = svg;
-      return;
+      const layers = ensureChartSvgLayers(svgEl);
+      if (layers && svgEl._lastBaseMarkup !== svg) {
+        layers.baseLayer.innerHTML = svg;
+        svgEl._lastBaseMarkup = svg;
+      }
+      return { svgEl, w, h, padL, innerW, padT, innerH, baseY, maxVal, lines, hasData: false };
     }
 
     svg += `<text x="8" y="12" fill="var(--ink-35)" font-size="9.5" font-family="var(--font-mono)">${escapeHtml(
@@ -2044,8 +2691,277 @@
       }
     });
 
-    svgEl.innerHTML = svg;
+    const layers = ensureChartSvgLayers(svgEl);
+    if (layers && svgEl._lastBaseMarkup !== svg) {
+      layers.baseLayer.innerHTML = svg;
+      svgEl._lastBaseMarkup = svg;
+    }
+
+    return { svgEl, w, h, padL, innerW, padT, innerH, baseY, maxVal, lines, hasData: true };
   }
+
+  function renderChartHoverLayer(chartMeta, series, idx) {
+    if (!chartMeta || !chartMeta.svgEl || !chartMeta.hasData) return;
+    const layers = ensureChartSvgLayers(chartMeta.svgEl);
+    if (!layers) return;
+    if (idx === null || idx < 0 || idx >= series.length) {
+      if (layers.hoverLayer.innerHTML !== "") {
+        layers.hoverLayer.innerHTML = "";
+      }
+      return;
+    }
+
+    const pt = series[idx];
+    const x =
+      series.length <= 1
+        ? chartMeta.padL + chartMeta.innerW * 0.5
+        : chartMeta.padL + (idx / (series.length - 1)) * chartMeta.innerW;
+    const xStr = x.toFixed(1);
+
+    let html = `<line x1="${xStr}" y1="${chartMeta.padT}" x2="${xStr}" y2="${chartMeta.baseY}" stroke="var(--cyan)" stroke-width="1" stroke-dasharray="2,2" opacity="0.88" />`;
+    for (const line of chartMeta.lines) {
+      const raw = line.get(pt);
+      if (raw === null || raw === undefined || !Number.isFinite(raw)) continue;
+      const ratio = chartMeta.maxVal > 0 ? Math.min(1, Math.max(0, raw / chartMeta.maxVal)) : 0;
+      const y = chartMeta.padT + chartMeta.innerH * (1 - ratio);
+      html += `<circle cx="${xStr}" cy="${y.toFixed(1)}" r="3.2" fill="var(--bg-obsidian)" stroke="${line.color}" stroke-width="1.75" />`;
+    }
+    layers.hoverLayer.innerHTML = html;
+  }
+
+  function buildScrubTooltipHtml(pt, model) {
+    const timeStr = formatChartTimestamp(pt.ts, model.range);
+    const cpuVal = Number.isFinite(pt.cpu) ? `${pt.cpu.toFixed(1)}%` : "--";
+    const memVal = Number.isFinite(pt.mem_pct) ? `${pt.mem_pct.toFixed(1)}%` : "--";
+    const rxVal = Number.isFinite(pt.rx_rate) ? formatRate(pt.rx_rate) : "--";
+    const txVal = Number.isFinite(pt.tx_rate) ? formatRate(pt.tx_rate) : "--";
+
+    let pingRows = "";
+    if (Array.isArray(model.pingTargets) && model.pingTargets.length > 0 && pt.pings) {
+      const chips = model.pingTargets
+        .map((name, idx) => {
+          const val = Object.prototype.hasOwnProperty.call(pt.pings, name)
+            ? pt.pings[name]
+            : undefined;
+          if (val === undefined) return "";
+          const color = PING_COLORS[idx % PING_COLORS.length];
+          return `<span class="scrub-tt-ping"><i class="swatch" style="background:${color}"></i><span>${escapeHtml(
+            localizePingName(name)
+          )}</span><strong>${escapeHtml(formatPingMs(val))}</strong></span>`;
+        })
+        .filter(Boolean)
+        .join("");
+      if (chips) {
+        pingRows = `<div class="scrub-tt-pings">${chips}</div>`;
+      }
+    }
+
+    return (
+      `<div class="scrub-tt-time">${escapeHtml(timeStr)}</div>` +
+      `<div class="scrub-tt-row"><span class="scrub-tt-label">${escapeHtml(t("chartLegendCpu"))} / ${escapeHtml(
+        t("chartLegendMem")
+      )}</span><span class="scrub-tt-val">${escapeHtml(cpuVal)} · ${escapeHtml(memVal)}</span></div>` +
+      `<div class="scrub-tt-row"><span class="scrub-tt-label">${escapeHtml(t("chartLegendRx"))}</span><span class="scrub-tt-val">↓ ${escapeHtml(
+        rxVal
+      )}</span></div>` +
+      `<div class="scrub-tt-row"><span class="scrub-tt-label">${escapeHtml(t("chartLegendTx"))}</span><span class="scrub-tt-val">↑ ${escapeHtml(
+        txVal
+      )}</span></div>` +
+      pingRows
+    );
+  }
+
+  function updateChartScrub(chartKey, clientX) {
+    const model = state.chartScrubModel;
+    if (!model || !Array.isArray(model.series) || model.series.length === 0) return;
+    const chartMeta = model.charts[chartKey];
+    if (
+      !chartMeta ||
+      !chartMeta.hasData ||
+      !chartMeta.svgEl ||
+      typeof chartMeta.svgEl.getBoundingClientRect !== "function"
+    ) {
+      return;
+    }
+
+    const rect = chartMeta.svgEl.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
+    const relSvgX = ((clientX - rect.left) / rect.width) * chartMeta.w;
+    const ratio =
+      chartMeta.innerW > 0
+        ? Math.max(0, Math.min(1, (relSvgX - chartMeta.padL) / chartMeta.innerW))
+        : 0;
+    const idx =
+      model.series.length <= 1
+        ? 0
+        : Math.round(ratio * (model.series.length - 1));
+
+    state.activeScrubIndex = idx;
+    state.activeScrubChartKey = chartKey;
+
+    renderChartHoverLayer(model.charts.compute, model.series, idx);
+    renderChartHoverLayer(model.charts.network, model.series, idx);
+    renderChartHoverLayer(model.charts.ping, model.series, idx);
+
+    const tt = els.chartScrubTooltip;
+    const grid = els.chartsGrid;
+    if (!tt || !grid || typeof grid.getBoundingClientRect !== "function") return;
+
+    tt.innerHTML = buildScrubTooltipHtml(model.series[idx], model);
+    tt.hidden = false;
+
+    const gridRect = grid.getBoundingClientRect();
+    const ttW = tt.offsetWidth || 210;
+    const ttH = tt.offsetHeight || 86;
+    const pointNormX =
+      model.series.length <= 1
+        ? chartMeta.padL + chartMeta.innerW * 0.5
+        : chartMeta.padL + (idx / (model.series.length - 1)) * chartMeta.innerW;
+    const anchorX = rect.left - gridRect.left + (pointNormX / chartMeta.w) * rect.width;
+    const tx = Math.max(8, Math.min(gridRect.width - ttW - 8, anchorX - ttW / 2));
+
+    const chartTopInGrid = rect.top - gridRect.top;
+    let ty = chartTopInGrid - ttH - 8;
+    if (ty < 6) {
+      ty = Math.min(gridRect.height - ttH - 6, chartTopInGrid + 10);
+    }
+    tt.style.transform = `translate3d(${Math.round(tx)}px, ${Math.round(ty)}px, 0)`;
+  }
+
+  function clearChartScrub() {
+    const hadScrub = state.activeScrubIndex !== null || state.isChartScrubbing;
+    state.activeScrubIndex = null;
+    state.activeScrubChartKey = null;
+    state.lastHoverClientX = null;
+    state.isChartScrubbing = false;
+    if (els.chartScrubTooltip) {
+      els.chartScrubTooltip.hidden = true;
+    }
+    const model = state.chartScrubModel;
+    if (model) {
+      renderChartHoverLayer(model.charts.compute, model.series, null);
+      renderChartHoverLayer(model.charts.network, model.series, null);
+      renderChartHoverLayer(model.charts.ping, model.series, null);
+    }
+    for (const svg of [els.chartCompute, els.chartNetwork, els.chartPing]) {
+      if (svg && svg.classList) {
+        svg.classList.remove("is-scrubbing");
+      }
+    }
+    if (hadScrub && state.pendingInspectorSync) {
+      state.pendingInspectorSync = false;
+      renderInspector();
+    }
+  }
+
+  function attachChartScrubInteractions(svgEl, chartKey) {
+    if (!svgEl || typeof svgEl.addEventListener !== "function") return;
+
+    svgEl.addEventListener("mousemove", (e) => {
+      if (isMobileViewport() && state.isChartScrubbing) return;
+      state.lastHoverClientX = e.clientX;
+      updateChartScrub(chartKey, e.clientX);
+    });
+
+    svgEl.addEventListener("mouseleave", () => {
+      if (!state.isChartScrubbing) {
+        clearChartScrub();
+      }
+    });
+
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let lastClientX = 0;
+    let scrubLocked = false;
+    let scrubCancelled = false;
+    let holdTimer = null;
+
+    const clearHold = () => {
+      if (holdTimer !== null) {
+        clearTimeout(holdTimer);
+        holdTimer = null;
+      }
+    };
+
+    const engageScrub = () => {
+      if (scrubCancelled || scrubLocked) return;
+      const model = state.chartScrubModel;
+      const chartMeta = model && model.charts ? model.charts[chartKey] : null;
+      if (!model || !model.series || model.series.length === 0 || !chartMeta || !chartMeta.hasData) return;
+      scrubLocked = true;
+      state.isChartScrubbing = true;
+      svgEl.classList.add("is-scrubbing");
+      updateChartScrub(chartKey, lastClientX);
+    };
+
+    svgEl.addEventListener(
+      "touchstart",
+      (e) => {
+        if (!e.touches || e.touches.length !== 1) return;
+        const model = state.chartScrubModel;
+        const chartMeta = model && model.charts ? model.charts[chartKey] : null;
+        if (!model || !model.series || model.series.length === 0 || !chartMeta || !chartMeta.hasData) return;
+        clearHold();
+        touchStartX = e.touches[0].clientX;
+        touchStartY = e.touches[0].clientY;
+        lastClientX = touchStartX;
+        scrubLocked = false;
+        scrubCancelled = false;
+        holdTimer = setTimeout(() => {
+          holdTimer = null;
+          engageScrub();
+        }, 170);
+      },
+      { passive: true }
+    );
+
+    svgEl.addEventListener(
+      "touchmove",
+      (e) => {
+        if (!e.touches || e.touches.length !== 1 || scrubCancelled) return;
+        lastClientX = e.touches[0].clientX;
+        const dx = lastClientX - touchStartX;
+        const dy = e.touches[0].clientY - touchStartY;
+
+        if (!scrubLocked) {
+          if (Math.abs(dx) >= 7 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+            clearHold();
+            engageScrub();
+          } else if (Math.abs(dy) >= 7 && Math.abs(dy) >= Math.abs(dx)) {
+            clearHold();
+            scrubCancelled = true;
+            return;
+          } else {
+            return;
+          }
+        }
+
+        if (scrubLocked) {
+          if (e.cancelable) e.preventDefault();
+          e.stopPropagation();
+          updateChartScrub(chartKey, lastClientX);
+        }
+      },
+      { passive: false }
+    );
+
+    const endTouchScrub = () => {
+      clearHold();
+      const wasLocked = scrubLocked;
+      scrubLocked = false;
+      scrubCancelled = false;
+      if (wasLocked) {
+        clearChartScrub();
+      }
+    };
+
+    svgEl.addEventListener("touchend", endTouchScrub, { passive: true });
+    svgEl.addEventListener("touchcancel", endTouchScrub, { passive: true });
+  }
+
+  attachChartScrubInteractions(els.chartCompute, "compute");
+  attachChartScrubInteractions(els.chartNetwork, "network");
+  attachChartScrubInteractions(els.chartPing, "ping");
 
   function computeLocalPeaks(series) {
     let cpu = 0;
@@ -2098,7 +3014,10 @@
         : els.chartRangeTabs.children || [];
     for (const btn of btns) {
       const val = btn.getAttribute("data-range");
-      btn.setAttribute("aria-pressed", val === state.chartRange ? "true" : "false");
+      const pressed = val === state.chartRange ? "true" : "false";
+      if (btn.getAttribute("aria-pressed") !== pressed) {
+        btn.setAttribute("aria-pressed", pressed);
+      }
     }
   }
 
@@ -2116,7 +3035,7 @@
       if (els.chartsGrid && els.chartsGrid.classList) {
         els.chartsGrid.classList.remove("is-range-swapping");
       }
-    }, 220);
+    }, 240);
   }
 
   async function fetchNodeRangeHistory(nodeId, range, opts = {}) {
@@ -2137,6 +3056,10 @@
     state.rangeInFlightKeys.add(cacheKey);
     if ((!existing || existing.error) && els.chartsGrid && els.chartsGrid.classList) {
       els.chartsGrid.classList.add("is-range-loading");
+      if (els.chartLoadingPill) {
+        setTextIfChanged(els.chartLoadingPill, t("chartLoading"));
+        els.chartLoadingPill.hidden = false;
+      }
     }
 
     let skipRerender = false;
@@ -2205,12 +3128,45 @@
           state.rangeInFlightKeys.has(`${state.selectedId}:${state.chartRange}`);
         if (!stillLoadingSelected) {
           els.chartsGrid.classList.remove("is-range-loading");
+          if (els.chartLoadingPill) {
+            els.chartLoadingPill.hidden = true;
+          }
         }
       }
       if (!skipRerender && state.selectedId === nodeId && state.chartRange === range) {
         renderInspector();
       }
     }
+  }
+
+  function updateInspectorSpecsInPlace(specs) {
+    if (!els.inspSpecs) return;
+    const children = els.inspSpecs.children;
+    if (children.length === specs.length) {
+      for (let i = 0; i < specs.length; i++) {
+        const item = children[i];
+        const dt = item.firstElementChild;
+        const dd = dt ? dt.nextElementSibling : null;
+        if (dt && dd) {
+          setTextIfChanged(dt, specs[i][0]);
+          setTextIfChanged(dd, specs[i][1]);
+          continue;
+        }
+        item.innerHTML = `<dt>${escapeHtml(specs[i][0])}</dt><dd class="mono">${escapeHtml(
+          specs[i][1]
+        )}</dd>`;
+      }
+      return;
+    }
+
+    els.inspSpecs.innerHTML = specs
+      .map(
+        ([k, v]) =>
+          `<div class="spec-item"><dt>${escapeHtml(k)}</dt><dd class="mono">${escapeHtml(
+            v
+          )}</dd></div>`
+      )
+      .join("");
   }
 
   function renderInspector() {
@@ -2221,25 +3177,47 @@
       return;
     }
 
+    if (state.isSheetDragging || state.isChartScrubbing) {
+      state.pendingInspectorSync = true;
+      return;
+    }
+
     els.inspector.hidden = false;
     els.workspace.classList.add("has-inspector");
-    syncMobileSheetState();
+    syncInspectorBackdropState();
     syncChartRangeButtons();
+    syncChartRangeThumb();
+
+    const navIds = getNavigableNodeIds();
+    const navIdx = navIds.indexOf(node.id);
+    if (els.inspPrev) {
+      els.inspPrev.disabled = navIdx <= 0;
+    }
+    if (els.inspNext) {
+      els.inspNext.disabled = navIdx < 0 || navIdx >= navIds.length - 1;
+    }
 
     const online = isOnline(node);
-    els.inspDot.className = `status-diamond ${online ? "" : "offline"}`;
-    els.inspName.textContent = node.name;
-    els.inspGroup.textContent = node.group;
-    els.inspSub.textContent = `${node.id} · ${node.os} (${node.arch}) · ${
-      online
-        ? t("inspectorOnline")
-        : t("nodeOfflineMeta", { ago: formatAgo(node.last_seen) })
-    }`;
+    const dotClass = `status-diamond ${online ? "" : "offline"}`;
+    if (els.inspDot.className !== dotClass) {
+      els.inspDot.className = dotClass;
+    }
+    setTextIfChanged(els.inspName, node.name);
+    setTextIfChanged(els.inspGroup, node.group);
+    setTextIfChanged(
+      els.inspSub,
+      `${node.id} · ${node.os} (${node.arch}) · ${
+        online
+          ? t("inspectorOnline")
+          : t("nodeOfflineMeta", { ago: formatAgo(node.last_seen) })
+      }`
+    );
 
     const liveSeries = state.history.get(node.id) || [];
     let series = liveSeries;
     let peaks = null;
     let rangeEmptyText = "";
+    let isLoading = false;
 
     if (state.chartRange !== "5m") {
       const cacheKey = `${node.id}:${state.chartRange}`;
@@ -2260,17 +3238,38 @@
           fetchNodeRangeHistory(node.id, state.chartRange);
         }
       } else {
-        series = [];
-        peaks = { cpu: 0, mem_pct: 0, rx_rate: 0, tx_rate: 0, ping: null };
-        rangeEmptyText = t("chartLoading");
+        isLoading = true;
+        const prevModel = state.chartScrubModel;
+        if (prevModel && prevModel.nodeId === node.id && Array.isArray(prevModel.series) && prevModel.series.length > 0) {
+          series = prevModel.series;
+          peaks = computeLocalPeaks(series);
+        } else {
+          series = [];
+          peaks = { cpu: 0, mem_pct: 0, rx_rate: 0, tx_rate: 0, ping: null };
+          rangeEmptyText = t("chartLoading");
+        }
         fetchNodeRangeHistory(node.id, state.chartRange);
       }
     } else {
       peaks = computeLocalPeaks(liveSeries);
     }
 
+    if (els.chartsGrid && els.chartsGrid.classList) {
+      els.chartsGrid.classList.toggle("is-range-loading", isLoading);
+    }
+    if (els.chartLoadingPill) {
+      setTextIfChanged(els.chartLoadingPill, t("chartLoading"));
+      els.chartLoadingPill.hidden = !isLoading;
+    }
+
+    const arrivalKey = `${node.id}:${state.chartRange}`;
+    if (!isLoading && state.pendingRangeArrival === arrivalKey) {
+      state.pendingRangeArrival = null;
+      triggerChartsRangeSwap();
+    }
+
     const peakLabel = t("chartPeakLabel");
-    renderMultiLineChart(
+    const computeMeta = renderMultiLineChart(
       els.chartCompute,
       series,
       [
@@ -2294,7 +3293,7 @@
       1024,
       ...series.map((p) => Math.max(p.rx_rate, p.tx_rate))
     );
-    renderMultiLineChart(
+    const networkMeta = renderMultiLineChart(
       els.chartNetwork,
       series,
       [
@@ -2337,21 +3336,22 @@
       }
     }
 
-    if (pingTargets.length === 0) {
-      els.chartPingLegend.innerHTML = `<span class="legend-item">${escapeHtml(
-        t("pingNotConfigured")
-      )}</span>`;
-    } else {
-      els.chartPingLegend.innerHTML = pingTargets
-        .map((name, idx) => {
-          const latest = latestPingByName.get(name);
-          const suffix = latest ? ` ${formatPingMs(latest.rtt_ms)}` : "";
-          const displayName = localizePingName(name);
-          return `<span class="legend-item"><i class="swatch swatch-ping-${idx % PING_COLORS.length}"></i>${escapeHtml(
-            displayName
-          )}${escapeHtml(suffix)}</span>`;
-        })
-        .join("");
+    const legendHtml =
+      pingTargets.length === 0
+        ? `<span class="legend-item">${escapeHtml(t("pingNotConfigured"))}</span>`
+        : pingTargets
+            .map((name, idx) => {
+              const latest = latestPingByName.get(name);
+              const suffix = latest ? ` ${formatPingMs(latest.rtt_ms)}` : "";
+              const displayName = localizePingName(name);
+              return `<span class="legend-item"><i class="swatch swatch-ping-${idx % PING_COLORS.length}"></i>${escapeHtml(
+                displayName
+              )}${escapeHtml(suffix)}</span>`;
+            })
+            .join("");
+    if (els.chartPingLegend && els.chartPingLegend._lastHtml !== legendHtml) {
+      els.chartPingLegend.innerHTML = legendHtml;
+      els.chartPingLegend._lastHtml = legendHtml;
     }
 
     let maxObservedRtt = 0;
@@ -2388,7 +3388,7 @@
         : { text: "--", color: "var(--ink-35)" },
     ];
 
-    renderMultiLineChart(
+    const pingMeta = renderMultiLineChart(
       els.chartPing,
       series,
       pingLines,
@@ -2400,6 +3400,26 @@
         peakSpans: pingPeakSpans,
       }
     );
+
+    state.chartScrubModel = {
+      nodeId: node.id,
+      range: state.chartRange,
+      series,
+      pingTargets,
+      charts: {
+        compute: computeMeta,
+        network: networkMeta,
+        ping: pingMeta,
+      },
+    };
+    if (
+      state.activeScrubIndex !== null &&
+      state.activeScrubChartKey &&
+      !state.isChartScrubbing &&
+      typeof state.lastHoverClientX === "number"
+    ) {
+      updateChartScrub(state.activeScrubChartKey, state.lastHoverClientX);
+    }
 
     const memPct = node.mem.total > 0 ? ((node.mem.used / node.mem.total) * 100).toFixed(1) : "0.0";
     const diskPct = node.disk.total > 0 ? ((node.disk.used / node.disk.total) * 100).toFixed(1) : "0.0";
@@ -2458,16 +3478,15 @@
       }
     }
 
-    els.inspSpecs.innerHTML = specs
-      .map(
-        ([k, v]) =>
-          `<div class="spec-item"><dt>${escapeHtml(k)}</dt><dd class="mono">${escapeHtml(
-            v
-          )}</dd></div>`
-      )
-      .join("");
+    updateInspectorSpecsInPlace(specs);
   }
 
+  if (els.inspPrev) {
+    els.inspPrev.addEventListener("click", () => stepInspectorNode(-1));
+  }
+  if (els.inspNext) {
+    els.inspNext.addEventListener("click", () => stepInspectorNode(1));
+  }
   els.inspClose.addEventListener("click", () => {
     closeInspector();
   });
@@ -2481,12 +3500,15 @@
       if (!btn) return;
       const nextRange = btn.getAttribute("data-range");
       if (!nextRange || nextRange === state.chartRange) return;
+      clearChartScrub();
       state.chartRange = nextRange;
       syncChartRangeButtons();
+      syncChartRangeThumb();
       if (nextRange === "5m" && els.chartsGrid && els.chartsGrid.classList) {
         els.chartsGrid.classList.remove("is-range-loading");
+        if (els.chartLoadingPill) els.chartLoadingPill.hidden = true;
       }
-      triggerChartsRangeSwap();
+      state.pendingRangeArrival = state.selectedId ? `${state.selectedId}:${nextRange}` : null;
       if (state.selectedId) {
         renderInspector();
       }
@@ -2497,78 +3519,234 @@
     els.mobileBackdrop.addEventListener("click", () => {
       closeInspector();
     });
+    els.mobileBackdrop.addEventListener(
+      "touchmove",
+      (e) => {
+        if (e.cancelable) e.preventDefault();
+      },
+      { passive: false }
+    );
   }
 
-  // Mobile bottom-sheet swipe-down to dismiss
-  if (els.inspector) {
+  if (els.overlayBackdrop) {
+    els.overlayBackdrop.addEventListener("click", () => {
+      const openKind = getOpenToolPanelKey();
+      if (openKind) closeToolPanel(openKind);
+    });
+    els.overlayBackdrop.addEventListener(
+      "touchmove",
+      (e) => {
+        if (e.cancelable) e.preventDefault();
+      },
+      { passive: false }
+    );
+  }
+
+  // Native iOS Physics Bottom-Sheet Gesture Controller
+  function setupBottomSheetDrag({
+    sheetEl,
+    bodyEl,
+    chromeSelector,
+    backdropEl,
+    isOpen,
+    onCloseFromDrag,
+  }) {
+    if (!sheetEl || typeof sheetEl.addEventListener !== "function") return;
+
     let dragActive = false;
     let dragLocked = false;
+    let startedOnChrome = false;
+    let wasScrollNonZero = false;
     let startX = 0;
     let startY = 0;
+    let lastRawY = 0;
+    let lockY = 0;
     let lastDy = 0;
-    let startTime = 0;
+    let cachedSheetH = 520;
+    let samples = [];
+    let snapTimer = null;
+    let snapToken = 0;
 
-    els.inspector.addEventListener(
+    const measureSheetHeight = () =>
+      Math.max(320, sheetEl.getBoundingClientRect?.().height || 520);
+
+    const nowMs = () =>
+      typeof performance !== "undefined" && typeof performance.now === "function"
+        ? performance.now()
+        : Date.now();
+
+    const recordSample = (y) => {
+      const tNow = nowMs();
+      samples.push({ y, t: tNow });
+      while (samples.length > 2 && tNow - samples[0].t > 120) {
+        samples.shift();
+      }
+    };
+
+    const computeInstantVelocity = () => {
+      if (samples.length < 2) return 0;
+      const tLast = samples[samples.length - 1].t;
+      let first = samples[0];
+      for (let i = samples.length - 2; i >= 0; i--) {
+        first = samples[i];
+        if (tLast - first.t >= 45) break;
+      }
+      const last = samples[samples.length - 1];
+      const dt = Math.max(8, last.t - first.t);
+      return (last.y - first.y) / dt;
+    };
+
+    const rubberBandUp = (negDy) => {
+      const d = Math.abs(negDy);
+      return -Math.min(24, (d * 0.22) / (1 + d / 140));
+    };
+
+    const applyDragVisuals = (dy) => {
+      const sheetH = cachedSheetH;
+      const clampedDy = dy >= 0 ? Math.min(dy, sheetH + 120) : rubberBandUp(dy);
+
+      if (sheetEl.style) {
+        sheetEl.style.transition = "none";
+        sheetEl.style.transform = `translate3d(0, ${clampedDy.toFixed(1)}px, 0)`;
+      }
+
+      const progress = Math.max(0, Math.min(1, 1 - Math.max(0, clampedDy) / sheetH));
+      if (backdropEl && backdropEl.style) {
+        backdropEl.style.transition = "none";
+        backdropEl.style.opacity = progress.toFixed(3);
+      }
+
+      if (els.shell && els.shell.style && !prefersReducedMotion()) {
+        const shellScale = 0.955 + 0.045 * (1 - progress);
+        els.shell.style.transition = "none";
+        els.shell.style.transform = `scale(${shellScale.toFixed(4)})`;
+      }
+    };
+
+    const cancelPendingSnap = () => {
+      snapToken++;
+      if (snapTimer !== null) {
+        clearTimeout(snapTimer);
+        snapTimer = null;
+      }
+    };
+
+    sheetEl.addEventListener(
       "touchstart",
       (e) => {
-        if (!isMobileViewport() || !state.selectedId || !e.touches || e.touches.length !== 1) {
+        if (!isMobileViewport() || !isOpen() || !e.touches || e.touches.length !== 1) {
+          dragActive = false;
+          return;
+        }
+        if (state.isChartScrubbing) {
           dragActive = false;
           return;
         }
         if (
           e.target &&
           typeof e.target.closest === "function" &&
-          e.target.closest("button, input, select, textarea, a")
+          e.target.closest("button, input, select, textarea, a, .deploy-check")
         ) {
           dragActive = false;
           return;
         }
-        const onHeader = Boolean(
+
+        cancelPendingSnap();
+        startedOnChrome = Boolean(
           e.target &&
             typeof e.target.closest === "function" &&
-            e.target.closest("#insp-handle, .section-bar, .inspector-head")
+            e.target.closest(chromeSelector)
         );
-        if (!onHeader && (els.inspector.scrollTop || 0) > 2) {
-          dragActive = false;
-          return;
-        }
-        dragActive = true;
-        dragLocked = false;
         startX = e.touches[0].clientX;
         startY = e.touches[0].clientY;
+        lastRawY = startY;
+        lockY = startY;
         lastDy = 0;
-        startTime = Date.now();
+        cachedSheetH = measureSheetHeight();
+        wasScrollNonZero = Boolean(!startedOnChrome && bodyEl && (bodyEl.scrollTop || 0) > 1);
+        samples = [];
+        recordSample(startY);
+        dragActive = true;
+        dragLocked = false;
       },
       { passive: true }
     );
 
-    els.inspector.addEventListener(
+    sheetEl.addEventListener(
       "touchmove",
       (e) => {
         if (!dragActive || !e.touches || e.touches.length !== 1) return;
-        const dy = e.touches[0].clientY - startY;
-        const dx = e.touches[0].clientX - startX;
-        if (!dragLocked) {
-          if (dy <= 8) return;
-          if (Math.abs(dx) > dy || (els.inspector.scrollTop || 0) > 2) {
-            dragActive = false;
-            return;
-          }
-          dragLocked = true;
-          els.inspector.classList.add("is-dragging");
+        if (state.isChartScrubbing) {
+          dragActive = false;
+          dragLocked = false;
+          state.isSheetDragging = false;
+          return;
         }
+
+        const curX = e.touches[0].clientX;
+        const curY = e.touches[0].clientY;
+        const stepDy = curY - lastRawY;
+        lastRawY = curY;
+        recordSample(curY);
+
+        if (!dragLocked) {
+          const totalDx = curX - startX;
+          const totalDy = curY - startY;
+
+          if (!startedOnChrome) {
+            const scrollTop = bodyEl ? bodyEl.scrollTop || 0 : 0;
+            if (scrollTop > 1) {
+              wasScrollNonZero = true;
+              lockY = curY;
+              return;
+            }
+
+            if (
+              e.target &&
+              typeof e.target.closest === "function" &&
+              e.target.closest(".snippet-code, .chart-svg") &&
+              Math.abs(totalDx) > Math.abs(totalDy) * 1.1 &&
+              Math.abs(totalDx) > 7
+            ) {
+              dragActive = false;
+              return;
+            }
+
+            if (wasScrollNonZero) {
+              if (stepDy <= 0) return;
+              dragLocked = true;
+              lockY = curY;
+            } else {
+              if (totalDy < 0 && Math.abs(totalDy) >= 5) {
+                dragActive = false;
+                return;
+              }
+              if (totalDy >= 6 && totalDy > Math.abs(totalDx)) {
+                dragLocked = true;
+                lockY = curY;
+              } else {
+                return;
+              }
+            }
+          } else {
+            if (Math.abs(totalDx) > Math.abs(totalDy) * 1.3 && Math.abs(totalDx) > 8) {
+              dragActive = false;
+              return;
+            }
+            if (Math.abs(totalDy) < 5) return;
+            dragLocked = true;
+            lockY = curY;
+          }
+
+          sheetEl.classList.add("is-dragging");
+          state.isSheetDragging = true;
+        }
+
         if (e.cancelable) {
           e.preventDefault();
         }
-        lastDy = Math.max(0, Math.min(dy, 420));
-        if (els.inspector.style) {
-          els.inspector.style.transform = `translateY(${lastDy}px)`;
-        }
-        if (els.mobileBackdrop && els.mobileBackdrop.style) {
-          els.mobileBackdrop.style.transition = "none";
-          const fade = Math.max(0.25, 1 - lastDy / 320);
-          els.mobileBackdrop.style.opacity = fade.toFixed(2);
-        }
+        lastDy = curY - lockY;
+        applyDragVisuals(lastDy);
       },
       { passive: false }
     );
@@ -2577,77 +3755,199 @@
       if (!dragActive) return;
       const wasLocked = dragLocked;
       const dy = lastDy;
-      const elapsed = Math.max(1, Date.now() - startTime);
+      const vy = computeInstantVelocity();
       dragActive = false;
       dragLocked = false;
       lastDy = 0;
+      samples = [];
       if (!wasLocked) return;
 
-      els.inspector.classList.remove("is-dragging");
-      const velocity = dy / elapsed;
-      if (dy >= 72 || (dy >= 28 && velocity >= 0.45)) {
-        closeInspector({ fromDrag: true });
-      } else {
-        if (state.dragSnapTimer) {
-          clearTimeout(state.dragSnapTimer);
-          state.dragSnapTimer = null;
+      sheetEl.classList.remove("is-dragging");
+      state.isSheetDragging = false;
+
+      const sheetH = cachedSheetH;
+      const shouldDismiss =
+        (vy >= 0.45 && dy > 24) ||
+        (dy >= sheetH * 0.36 && vy > -0.2) ||
+        dy >= sheetH * 0.68;
+
+      if (shouldDismiss) {
+        const remaining = Math.max(40, sheetH + 48 - dy);
+        const exitDurationMs = Math.max(
+          150,
+          Math.min(300, Math.round(remaining / Math.max(Math.abs(vy), 1.1)))
+        );
+        onCloseFromDrag({ fromDrag: true, exitDurationMs });
+        return;
+      }
+
+      const token = ++snapToken;
+      if (sheetEl.style) {
+        sheetEl.style.transition = "transform 320ms var(--ease-spring)";
+        sheetEl.style.transform = "translate3d(0, 0, 0)";
+      }
+      if (backdropEl && backdropEl.style) {
+        backdropEl.style.transition = "opacity 280ms var(--ease-out)";
+        backdropEl.style.opacity = "1";
+      }
+      if (els.shell && els.shell.style && !prefersReducedMotion()) {
+        els.shell.style.transition = "transform 320ms var(--ease-spring)";
+        els.shell.style.transform = "";
+      }
+
+      snapTimer = setTimeout(() => {
+        snapTimer = null;
+        if (snapToken !== token || dragLocked) return;
+        resetSheetDragStyle(sheetEl, backdropEl);
+        syncOverlayScrollAndDepth();
+        if (state.pendingInspectorSync) {
+          state.pendingInspectorSync = false;
+          renderInspector();
         }
-        if (els.inspector.style) {
-          els.inspector.style.transition = "transform 320ms var(--ease-spring-overshoot)";
-          els.inspector.style.transform = "translateY(0)";
-        }
-        if (els.mobileBackdrop && els.mobileBackdrop.style) {
-          els.mobileBackdrop.style.transition = "opacity 280ms var(--ease-out)";
-          els.mobileBackdrop.style.opacity = "1";
-        }
-        state.dragSnapTimer = setTimeout(() => {
-          state.dragSnapTimer = null;
-          if (!dragLocked && !state.inspectorClosing) {
-            resetInspectorDragStyle();
+      }, 340);
+
+      if (state.pendingInspectorSync && sheetEl === els.inspector) {
+        setTimeout(() => {
+          if (!state.isSheetDragging && state.pendingInspectorSync) {
+            state.pendingInspectorSync = false;
+            renderInspector();
           }
-        }, 340);
+        }, 60);
       }
     };
 
-    els.inspector.addEventListener("touchend", finishDrag, { passive: true });
-    els.inspector.addEventListener("touchcancel", finishDrag, { passive: true });
+    sheetEl.addEventListener("touchend", finishDrag, { passive: true });
+    sheetEl.addEventListener("touchcancel", finishDrag, { passive: true });
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("touchend", finishDrag, { passive: true });
+      window.addEventListener("touchcancel", finishDrag, { passive: true });
+    }
   }
+
+  setupBottomSheetDrag({
+    sheetEl: els.inspector,
+    bodyEl: els.inspBody,
+    chromeSelector: "#insp-chrome",
+    backdropEl: els.mobileBackdrop,
+    isOpen: () => Boolean(state.selectedId && !state.inspectorClosing),
+    onCloseFromDrag: (opts) => closeInspector(opts),
+  });
+
+  setupBottomSheetDrag({
+    sheetEl: els.deployPanel,
+    bodyEl: els.deployBody,
+    chromeSelector: ".tool-sheet-chrome",
+    backdropEl: els.overlayBackdrop,
+    isOpen: () => isToolPanelOpen(els.deployPanel),
+    onCloseFromDrag: (opts) => closeToolPanel("deploy", opts),
+  });
+
+  setupBottomSheetDrag({
+    sheetEl: els.updatePanel,
+    bodyEl: els.updateBody,
+    chromeSelector: ".tool-sheet-chrome",
+    backdropEl: els.overlayBackdrop,
+    isOpen: () => isToolPanelOpen(els.updatePanel),
+    onCloseFromDrag: (opts) => closeToolPanel("update", opts),
+  });
 
   window.addEventListener("popstate", () => {
     if (state.pendingHistoryBack > 0) {
       state.pendingHistoryBack--;
       return;
     }
-    if (state.inspectorHistoryPushed || (state.selectedId && isMobileViewport())) {
-      state.inspectorHistoryPushed = false;
+    const activeKind = state.activeMobileHistorySheet;
+    if (activeKind === "deploy" || isToolPanelOpen(els.deployPanel)) {
+      closeToolPanel("deploy", { fromPopstate: true });
+    } else if (activeKind === "update" || isToolPanelOpen(els.updatePanel)) {
+      closeToolPanel("update", { fromPopstate: true });
+    } else if (activeKind === "inspector" || (state.selectedId && isMobileViewport())) {
       closeInspector({ fromPopstate: true });
     }
   });
 
   if (typeof document.addEventListener === "function") {
     document.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape") return;
-      if (isCollapsibleOpen(els.removeForm)) {
-        setCollapsibleOpen(els.removeForm, false);
-        if (els.ingestTokenInput) els.ingestTokenInput.value = "";
-      } else if (state.selectedId) {
-        closeInspector();
-      } else if (isCollapsibleOpen(els.deployPanel)) {
-        toggleDeployPanel(false);
-      } else if (isCollapsibleOpen(els.updatePanel)) {
-        toggleUpdatePanel(false);
+      if (e.key === "Escape") {
+        if (isCollapsibleOpen(els.removeForm)) {
+          setCollapsibleOpen(els.removeForm, false);
+          if (els.ingestTokenInput) els.ingestTokenInput.value = "";
+        } else if (isToolPanelOpen(els.deployPanel)) {
+          closeToolPanel("deploy", { restoreFocus: true });
+        } else if (isToolPanelOpen(els.updatePanel)) {
+          closeToolPanel("update", { restoreFocus: true });
+        } else if (state.selectedId) {
+          closeInspector({ restoreFocus: true });
+        }
+        return;
+      }
+
+      if (
+        (e.key === "ArrowUp" || e.key === "ArrowDown") &&
+        state.selectedId &&
+        !isToolPanelOpen(els.deployPanel) &&
+        !isToolPanelOpen(els.updatePanel)
+      ) {
+        const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : "";
+        if (tag === "input" || tag === "textarea" || tag === "select") return;
+        e.preventDefault();
+        stepInspectorNode(e.key === "ArrowUp" ? -1 : 1);
+      }
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        updateClock();
+        if (state.nodes.size > 0) {
+          render();
+        }
       }
     });
   }
 
   if (typeof window.matchMedia === "function") {
     const mobileMq = window.matchMedia("(max-width: 720px)");
-    const onViewportChange = () => syncMobileSheetState();
+    const onViewportChange = () => {
+      syncInspectorBackdropState();
+      syncOverlayBackdropState();
+      syncOverlayScrollAndDepth();
+      syncAllSlidingThumbs({ immediate: true });
+      updateGroupTabsOverflowMask();
+      if (state.selectedId && !state.inspectorClosing) {
+        renderInspector();
+      }
+    };
     if (typeof mobileMq.addEventListener === "function") {
       mobileMq.addEventListener("change", onViewportChange);
     } else if (typeof mobileMq.addListener === "function") {
       mobileMq.addListener(onViewportChange);
     }
+  }
+
+  if (typeof ResizeObserver === "function") {
+    const ro = new ResizeObserver(() => {
+      syncAllSlidingThumbs({ immediate: true });
+      updateGroupTabsOverflowMask();
+      if (state.selectedId && !state.inspectorClosing && !state.isSheetDragging && !state.isChartScrubbing) {
+        renderInspector();
+      }
+    });
+    if (els.themeSwitch) ro.observe(els.themeSwitch);
+    if (els.chartRangeTabs) ro.observe(els.chartRangeTabs);
+    if (els.groupTabs) ro.observe(els.groupTabs);
+    if (els.chartsGrid) ro.observe(els.chartsGrid);
+  } else if (typeof window.addEventListener === "function") {
+    window.addEventListener("resize", () => {
+      syncAllSlidingThumbs({ immediate: true });
+      updateGroupTabsOverflowMask();
+    });
+  }
+
+  if (typeof document !== "undefined" && document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => {
+      syncAllSlidingThumbs({ immediate: true });
+      updateGroupTabsOverflowMask();
+    }).catch(() => {});
   }
 
   function setRemoveError(key, vars = null) {
@@ -2700,12 +4000,44 @@
     }
   });
 
+  function cancelScheduledRender() {
+    if (!state.renderScheduled) return;
+    state.renderScheduled = false;
+    if (state.renderRafId !== null) {
+      if (typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(state.renderRafId);
+      } else {
+        clearTimeout(state.renderRafId);
+      }
+      state.renderRafId = null;
+    }
+  }
+
   function render() {
+    cancelScheduledRender();
     renderAggregate();
     renderGroupTabs();
     renderTable();
     renderInspector();
     renderUpdateCenter();
+  }
+
+  function scheduleRender() {
+    if (state.renderScheduled) return;
+    state.renderScheduled = true;
+    const flush = () => {
+      state.renderScheduled = false;
+      state.renderRafId = null;
+      render();
+    };
+    if (
+      typeof requestAnimationFrame === "function" &&
+      (typeof document === "undefined" || !document.hidden)
+    ) {
+      state.renderRafId = requestAnimationFrame(flush);
+    } else {
+      state.renderRafId = setTimeout(flush, 16);
+    }
   }
 
   // Data hydration & WebSocket lifecycle
@@ -2729,7 +4061,7 @@
       ensureUpdatePollStarted();
       return;
     }
-    render();
+    scheduleRender();
     ensureUpdatePollStarted();
   }
 
@@ -2751,7 +4083,7 @@
         series.splice(0, series.length - MAX_HISTORY);
       }
     }
-    render();
+    scheduleRender();
   }
 
   async function fetchSnapshotFallback() {
@@ -2880,7 +4212,7 @@
           if (state.selectedId === msg.id) {
             closeInspector();
           } else {
-            render();
+            scheduleRender();
           }
         }
       } catch {
@@ -3140,6 +4472,7 @@
         }
       }
       applyFn();
+      syncThemeThumb({ immediate: prefersReducedMotion() });
       return;
     }
 
@@ -3151,7 +4484,10 @@
       document.visibilityState !== "hidden";
 
     if (!canViewTransition) {
-      applyThemeFallbackTransition(applyFn);
+      applyThemeFallbackTransition(() => {
+        applyFn();
+        syncThemeThumb();
+      });
       return;
     }
 
@@ -3192,6 +4528,7 @@
       state.activeViewTransition = null;
       state.pendingThemeTarget = null;
       root.classList.remove("is-theme-vt");
+      syncThemeThumb({ immediate: true });
     };
 
     root.classList.add("is-theme-vt");
@@ -3200,10 +4537,14 @@
       vt = document.startViewTransition(() => {
         if (state.themeTransitionToken !== token) return;
         applyFn();
+        syncThemeThumb({ immediate: true });
       });
     } catch {
       clearVtState();
-      applyThemeFallbackTransition(applyFn);
+      applyThemeFallbackTransition(() => {
+        applyFn();
+        syncThemeThumb();
+      });
       return;
     }
 
@@ -3285,6 +4626,8 @@
       renderGroupTabs();
       renderUpdateCenter();
     }
+    syncAllSlidingThumbs({ immediate: true });
+    updateGroupTabsOverflowMask();
     if (animate && prevLocale !== nextLocale) {
       triggerLocaleFade();
     }
@@ -3390,16 +4733,19 @@
     }
   });
 
-  // Keep relative offline timestamps & durations fresh every 2s
+  // Keep relative offline timestamps & durations fresh every 2s when visible
   setInterval(() => {
+    if (typeof document !== "undefined" && document.hidden) return;
     if (state.nodes.size > 0) {
-      render();
+      scheduleRender();
     }
   }, 2000);
 
   renderAggregate();
   renderGroupTabs();
   renderUpdateCenter();
+  syncAllSlidingThumbs({ immediate: true });
+  updateGroupTabsOverflowMask();
   checkPanelSetupHealth();
   connectWebSocket();
 })();

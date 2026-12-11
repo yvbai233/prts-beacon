@@ -78,46 +78,53 @@
               aria-label="界面主题切换"
               data-i18n-aria-label="themeSwitchAria"
             >
+              <span class="seg-thumb" aria-hidden="true"></span>
               <button
                 class="theme-opt mono"
                 type="button"
                 data-theme-pref="system"
                 aria-pressed="true"
+                aria-label="自动"
                 title="跟随系统明暗设置（仅本地记忆）"
+                data-i18n-aria-label="themeAuto"
                 data-i18n-title="themeAutoTitle"
               >
                 <svg class="theme-ico" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
                   <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4" />
                   <path fill="currentColor" d="M8 2.5a5.5 5.5 0 0 0 0 11V2.5z" />
                 </svg>
-                <span data-i18n="themeAuto">自动</span>
+                <span class="theme-opt-label" data-i18n="themeAuto">自动</span>
               </button>
               <button
                 class="theme-opt mono"
                 type="button"
                 data-theme-pref="prts"
                 aria-pressed="false"
+                aria-label="暗夜"
                 title="切换至 PRTS 暗夜主题（仅本地记忆）"
+                data-i18n-aria-label="themeDark"
                 data-i18n-title="themeDarkTitle"
               >
                 <svg class="theme-ico" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
                   <path fill="currentColor" d="M12.9 10.6A5.6 5.6 0 0 1 5.4 3.1a5.8 5.8 0 1 0 7.5 7.5z" />
                 </svg>
-                <span data-i18n="themeDark">暗夜</span>
+                <span class="theme-opt-label" data-i18n="themeDark">暗夜</span>
               </button>
               <button
                 class="theme-opt mono"
                 type="button"
                 data-theme-pref="daylight"
                 aria-pressed="false"
+                aria-label="白昼"
                 title="切换至精密白昼主题（仅本地记忆）"
+                data-i18n-aria-label="themeLight"
                 data-i18n-title="themeLightTitle"
               >
                 <svg class="theme-ico" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
                   <circle cx="8" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="1.5" />
                   <path stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="M8 1.5v1.7M8 12.8v1.7M1.5 8h1.7M12.8 8h1.7M3.4 3.4l1.2 1.2M11.4 11.4l1.2 1.2M12.6 3.4l-1.2 1.2M4.6 11.4l-1.2 1.2" />
                 </svg>
-                <span data-i18n="themeLight">白昼</span>
+                <span class="theme-opt-label" data-i18n="themeLight">白昼</span>
               </button>
             </div>
             <button
@@ -137,9 +144,9 @@
               title="查看面板与探针版本状态及推送更新"
               data-i18n-title="updateBtnTitle"
             >
-              v2.2.0
+              v3.0.0
             </button>
-            <button id="token-btn" class="btn btn-ghost" type="button" data-i18n="tokenBtn" hidden>
+            <button id="token-btn" class="btn btn-ghost btn-sm" type="button" data-i18n="tokenBtn" hidden>
               设置访问令牌
             </button>
           </div>
@@ -185,7 +192,11 @@
         </section>
 
         <div class="filter-bar">
-          <div id="group-tabs" class="group-tabs" role="tablist" aria-label="按节点分组筛选" data-i18n-aria-label="groupTabsAria"></div>
+          <div id="group-tabs-mask" class="group-tabs-mask">
+            <div id="group-tabs-shell" class="group-tabs-shell">
+              <div id="group-tabs" class="group-tabs" role="tablist" aria-label="按节点分组筛选" data-i18n-aria-label="groupTabsAria"></div>
+            </div>
+          </div>
           <div class="search-wrap input-tactical">
             <input
               id="search-input"
@@ -244,190 +255,6 @@
         </span>
       </div>
 
-      <section id="update-panel" class="update-panel hud-frame" aria-label="系统自动更新中心" data-i18n-aria-label="updatePanelAria" hidden>
-        <span class="hud-corner tl" aria-hidden="true"></span>
-        <span class="hud-corner tr" aria-hidden="true"></span>
-        <span class="hud-corner bl" aria-hidden="true"></span>
-        <span class="hud-corner br" aria-hidden="true"></span>
-        <div class="section-bar">
-          <div class="section-title-group">
-            <span class="section-prefix mono">// 03_AUTO_UPDATE</span>
-            <span class="section-name" data-i18n="updateSectionTitle">系统与探针自动更新中心</span>
-          </div>
-          <div class="update-bar-actions">
-            <button id="update-refresh-btn" class="btn btn-ghost btn-sm" type="button" data-i18n="updateRefreshBtn">
-              检测更新
-            </button>
-            <button id="update-close-btn" class="btn btn-ghost btn-sm" type="button" data-i18n="collapseBtn">
-              收起
-            </button>
-          </div>
-        </div>
-        <div class="update-grid">
-          <div class="update-card">
-            <div class="update-card-label mono" data-i18n="updateCardPanelLabel">PANEL_RUNTIME // 面板版本</div>
-            <div id="update-panel-status" class="update-meta-row mono">当前 v2.2.0 · 检测中...</div>
-            <div id="update-panel-mode" class="update-mode-row mono" data-i18n="updateModeDetecting">更新模式检测中...</div>
-            <div id="update-panel-last" class="update-last-row mono" hidden></div>
-            <a
-              id="update-release-link"
-              class="update-link mono"
-              href="https://github.com/yvbai233/prts-beacon/releases/latest"
-              target="_blank"
-              rel="noopener noreferrer"
-              data-i18n="updateReleaseLink"
-            >
-              查看 GitHub Release
-            </a>
-          </div>
-          <div class="update-card">
-            <div class="update-card-label mono" data-i18n="updateCardProbeLabel">PROBE_FLEET // 探针版本分布</div>
-            <div id="update-probe-status" class="update-meta-row mono" data-i18n="updateProbeEmpty">暂无在线探针 · 后台每 6 小时自动检测</div>
-            <div class="update-sub" data-i18n="updateProbeDesc">
-              新版探针启用 SHA-256 校验与无缝 execv 热重启，亦可在下方输入令牌立即推送检查更新。
-            </div>
-          </div>
-        </div>
-        <form id="update-action-form" class="update-action-form">
-          <div class="input-tactical update-token-wrap">
-            <input
-              id="update-token-input"
-              class="text-input"
-              type="password"
-              placeholder="输入 INGEST_TOKEN 以推送探针更新或触发面板部署"
-              data-i18n-placeholder="updateTokenPlaceholder"
-              required
-            />
-            <span class="focus-blink" aria-hidden="true"></span>
-          </div>
-          <button id="trigger-probes-btn" class="btn btn-primary btn-sm" type="submit" data-i18n="triggerProbesBtn">
-            推送探针立即更新
-          </button>
-          <button id="trigger-panel-btn" class="btn btn-ghost btn-sm" type="button" data-i18n="triggerPanelBtnDefault">
-            触发面板自动部署
-          </button>
-          <span id="update-feedback" class="update-feedback mono"></span>
-        </form>
-      </section>
-
-      <section id="deploy-panel" class="deploy-panel hud-frame" aria-label="接入新探针" data-i18n-aria-label="deployPanelAria" hidden>
-        <span class="hud-corner tl" aria-hidden="true"></span>
-        <span class="hud-corner tr" aria-hidden="true"></span>
-        <span class="hud-corner bl" aria-hidden="true"></span>
-        <span class="hud-corner br" aria-hidden="true"></span>
-        <div class="section-bar">
-          <div class="section-title-group">
-            <span class="section-prefix mono">// 04_DEPLOY_PROBE</span>
-            <span class="section-name" data-i18n="deploySectionTitle">接入新探针 · 交互式命令生成器</span>
-          </div>
-          <button id="deploy-close-btn" class="btn btn-ghost btn-sm" type="button" data-i18n="collapseBtn">收起</button>
-        </div>
-        <div class="deploy-body">
-          <div class="deploy-form-grid">
-            <label class="deploy-field">
-              <span class="deploy-label mono" data-i18n="deployNameLabel">NODE_NAME // 节点名称</span>
-              <span class="input-tactical">
-                <input id="deploy-name" class="text-input" type="text" value="node-01" maxlength="64" placeholder="例如: hk-01" data-i18n-placeholder="deployNamePlaceholder" />
-                <span class="focus-blink" aria-hidden="true"></span>
-              </span>
-            </label>
-            <label class="deploy-field">
-              <span class="deploy-label mono" data-i18n="deployGroupLabel">NODE_GROUP // 节点分组</span>
-              <span class="input-tactical">
-                <input id="deploy-group" class="text-input" type="text" value="default" maxlength="32" placeholder="例如: prod" data-i18n-placeholder="deployGroupPlaceholder" />
-                <span class="focus-blink" aria-hidden="true"></span>
-              </span>
-            </label>
-            <label class="deploy-field">
-              <span class="deploy-label mono" data-i18n="deployIntervalLabel">INTERVAL // 上报间隔</span>
-              <select id="deploy-interval" class="deploy-select mono">
-                <option value="5" selected data-i18n="deployInterval5">5 秒（默认，免费额度约 4-5 台）</option>
-                <option value="10" data-i18n="deployInterval10">10 秒（推荐，免费额度约 10 台）</option>
-                <option value="15" data-i18n="deployInterval15">15 秒（省额度，免费额度约 15+ 台）</option>
-                <option value="30" data-i18n="deployInterval30">30 秒（低频巡检，30+ 台）</option>
-              </select>
-            </label>
-            <label class="deploy-field">
-              <span class="deploy-label mono" data-i18n="deployPingModeLabel">PING_MODE // 延迟检测</span>
-              <select id="deploy-ping-mode" class="deploy-select mono">
-                <option value="default" selected data-i18n="deployPingDefault">默认五地（CN/HK/JP/US/EU）</option>
-                <option value="none" data-i18n="deployPingNone">关闭延迟探测（--ping none）</option>
-                <option value="custom" data-i18n="deployPingCustom">自定义探测目标</option>
-              </select>
-            </label>
-            <label id="deploy-ping-custom-wrap" class="deploy-field deploy-field-wide" hidden>
-              <span class="deploy-label mono" data-i18n="deployPingCustomLabel">PING_TARGETS // 自定义目标 (名称=IP或域名,逗号分隔)</span>
-              <span class="input-tactical">
-                <input id="deploy-ping-custom" class="text-input" type="text" placeholder="例如: 电信=114.114.114.114,Cloudflare=1.1.1.1" data-i18n-placeholder="deployPingCustomPlaceholder" />
-                <span class="focus-blink" aria-hidden="true"></span>
-              </span>
-            </label>
-            <div class="deploy-field deploy-field-wide">
-              <span class="deploy-label mono" data-i18n="deployTokenLabel">INGEST_TOKEN // 上报密钥（仅本地拼接，绝不上传或保存）</span>
-              <div class="deploy-field-inline">
-                <div class="input-tactical deploy-token-box">
-                  <input
-                    id="deploy-token"
-                    class="text-input"
-                    type="password"
-                    autocomplete="off"
-                    placeholder="留空则保留 &lt;your-ingest-token&gt; 占位符"
-                    data-i18n-placeholder="deployTokenPlaceholder"
-                  />
-                  <span class="focus-blink" aria-hidden="true"></span>
-                </div>
-                <button id="deploy-token-toggle" class="btn btn-ghost btn-sm" type="button" data-i18n="tokenShow">显示</button>
-              </div>
-            </div>
-          </div>
-          <div class="deploy-checks">
-            <label class="deploy-check">
-              <input id="deploy-auto-update" type="checkbox" checked />
-              <span data-i18n="deployAutoUpdateLabel">启用探针后台自动更新（每 6 小时检查 Release + SHA-256 校验，默认开启）</span>
-            </label>
-            <label class="deploy-check">
-              <input id="deploy-cn-mirror" type="checkbox" />
-              <span data-i18n="deployCnMirrorLabel">中国大陆加速拉取（通过国内加速镜像拉取 install.sh，并启用国内镜像回退）</span>
-            </label>
-          </div>
-          <div id="deploy-mirror-wrap" class="deploy-form-grid deploy-mirror-grid" hidden>
-            <label class="deploy-field">
-              <span class="deploy-label mono" data-i18n="deployMirrorLabel">CN_MIRROR // 脚本加速镜像源</span>
-              <select id="deploy-mirror-select" class="deploy-select mono">
-                <option value="https://gh-proxy.com" selected data-i18n="deployMirrorDefaultOpt">gh-proxy.com（默认推荐）</option>
-                <option value="https://edgeone.gh-proxy.org">edgeone.gh-proxy.org</option>
-                <option value="https://gh-proxy.org">gh-proxy.org</option>
-                <option value="https://wget.la">wget.la</option>
-                <option value="custom" data-i18n="deployMirrorCustomOpt">自定义加速代理前缀</option>
-              </select>
-            </label>
-            <label id="deploy-mirror-custom-wrap" class="deploy-field" hidden>
-              <span class="deploy-label mono" data-i18n="deployMirrorCustomLabel">GH_PROXY // 自定义加速地址</span>
-              <span class="input-tactical">
-                <input
-                  id="deploy-mirror-custom"
-                  class="text-input"
-                  type="text"
-                  placeholder="例如: https://gh-proxy.com"
-                  data-i18n-placeholder="deployMirrorCustomPlaceholder"
-                />
-                <span class="focus-blink" aria-hidden="true"></span>
-              </span>
-            </label>
-          </div>
-          <div class="snippet-box">
-            <div class="snippet-head">
-              <span class="mono" data-i18n="deploySnippetHead">POSIX SH // 复制到目标服务器终端执行</span>
-              <button id="copy-deploy-btn" class="btn btn-primary btn-sm" type="button" data-i18n="copyCmd">复制命令</button>
-            </div>
-            <pre id="deploy-snippet" class="snippet-code mono"></pre>
-          </div>
-          <div class="deploy-note mono" data-i18n="deploySecurityNote">
-            SECURITY_NOTE: 面板部署地址已自动匹配当前域名；令牌仅留在当前浏览器页面内存中。
-          </div>
-        </div>
-      </section>
-
       <main class="workspace" id="workspace">
         <section class="table-pane hud-frame" aria-label="节点遥测矩阵" data-i18n-aria-label="fleetSectionAria">
           <span class="hud-corner tl" aria-hidden="true"></span>
@@ -481,118 +308,341 @@
             </table>
           </div>
         </section>
+      </main>
+    </div>
 
-        <div id="mobile-backdrop" class="mobile-backdrop" hidden aria-hidden="true"></div>
+    <div id="overlay-backdrop" class="overlay-backdrop" hidden aria-hidden="true"></div>
 
-        <aside id="inspector" class="inspector hud-frame is-active" aria-label="节点详细档案" data-i18n-aria-label="inspectorAria" hidden>
-          <div id="insp-handle" class="sheet-handle" aria-hidden="true"><span></span></div>
-          <span class="hud-corner tl" aria-hidden="true"></span>
-          <span class="hud-corner tr" aria-hidden="true"></span>
-          <span class="hud-corner bl" aria-hidden="true"></span>
-          <span class="hud-corner br" aria-hidden="true"></span>
-          <div id="insp-scan" class="scan-sweep" aria-hidden="true"></div>
-
-          <div class="section-bar">
-            <div class="section-title-group">
-              <span class="section-prefix mono">// 02_NODE_ARCHIVE</span>
-              <span class="section-name" data-i18n="inspectorSectionTitle">节点详细档案</span>
-            </div>
-            <span class="section-meta mono">PRTS_INSPECT</span>
+    <section id="update-panel" class="update-panel tool-sheet hud-frame" role="dialog" aria-modal="true" aria-label="系统自动更新中心" data-i18n-aria-label="updatePanelAria" hidden>
+      <span class="hud-corner tl" aria-hidden="true"></span>
+      <span class="hud-corner tr" aria-hidden="true"></span>
+      <span class="hud-corner bl" aria-hidden="true"></span>
+      <span class="hud-corner br" aria-hidden="true"></span>
+      <div class="tool-sheet-chrome">
+        <div id="update-handle" class="sheet-handle" aria-hidden="true"><span></span></div>
+        <div class="section-bar">
+          <div class="section-title-group">
+            <span class="section-prefix mono">// 03_AUTO_UPDATE</span>
+            <span class="section-name" data-i18n="updateSectionTitle">系统与探针自动更新中心</span>
           </div>
-
-          <div class="inspector-head">
-            <div class="inspector-ident">
-              <div class="inspector-title-row">
-                <span id="insp-dot" class="status-diamond"></span>
-                <h2 id="insp-name" class="inspector-title" data-i18n="inspectorDefaultName">节点</h2>
-                <span id="insp-group" class="group-tag mono">default</span>
-              </div>
-              <div id="insp-sub" class="inspector-sub mono"></div>
-            </div>
-            <div class="inspector-head-actions">
-              <button id="insp-remove-toggle" class="btn btn-danger-ghost btn-sm" type="button" data-i18n="removeNodeBtn">
-                移除节点
-              </button>
-              <button
-                id="insp-close"
-                class="btn btn-ghost btn-sm"
-                type="button"
-                aria-label="关闭档案"
-                data-i18n="closeArchiveBtn"
-                data-i18n-aria-label="closeArchiveBtn"
-              >
-                关闭档案
-              </button>
+          <div class="update-bar-actions">
+            <button id="update-refresh-btn" class="btn btn-ghost btn-sm" type="button" data-i18n="updateRefreshBtn">
+              检测更新
+            </button>
+            <button id="update-close-btn" class="btn btn-ghost btn-sm" type="button" data-i18n="collapseBtn">
+              收起
+            </button>
+          </div>
+        </div>
+      </div>
+      <div id="update-body" class="tool-sheet-body">
+        <div class="update-grid">
+          <div class="update-card">
+            <div class="update-card-label mono" data-i18n="updateCardPanelLabel">PANEL_RUNTIME // 面板版本</div>
+            <div id="update-panel-status" class="update-meta-row mono">当前 v3.0.0 · 检测中...</div>
+            <div id="update-panel-mode" class="update-mode-row mono" data-i18n="updateModeDetecting">更新模式检测中...</div>
+            <div id="update-panel-last" class="update-last-row mono" hidden></div>
+            <a
+              id="update-release-link"
+              class="update-link mono"
+              href="https://github.com/yvbai233/prts-beacon/releases/latest"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-i18n="updateReleaseLink"
+            >
+              查看 GitHub Release
+            </a>
+          </div>
+          <div class="update-card">
+            <div class="update-card-label mono" data-i18n="updateCardProbeLabel">PROBE_FLEET // 探针版本分布</div>
+            <div id="update-probe-status" class="update-meta-row mono" data-i18n="updateProbeEmpty">暂无在线探针 · 后台每 6 小时自动检测</div>
+            <div class="update-sub" data-i18n="updateProbeDesc">
+              新版探针启用 SHA-256 校验与无缝 execv 热重启，亦可在下方输入令牌立即推送检查更新。
             </div>
           </div>
+        </div>
+        <form id="update-action-form" class="update-action-form">
+          <div class="input-tactical update-token-wrap">
+            <input
+              id="update-token-input"
+              class="text-input"
+              type="password"
+              placeholder="输入 INGEST_TOKEN 以推送探针更新或触发面板部署"
+              data-i18n-placeholder="updateTokenPlaceholder"
+              required
+            />
+            <span class="focus-blink" aria-hidden="true"></span>
+          </div>
+          <button id="trigger-probes-btn" class="btn btn-primary btn-sm" type="submit" data-i18n="triggerProbesBtn">
+            推送探针立即更新
+          </button>
+          <button id="trigger-panel-btn" class="btn btn-ghost btn-sm" type="button" data-i18n="triggerPanelBtnDefault">
+            触发面板自动部署
+          </button>
+          <span id="update-feedback" class="update-feedback mono"></span>
+        </form>
+      </div>
+    </section>
 
-          <form id="remove-form" class="remove-confirm" hidden>
-            <span id="remove-error" class="remove-msg" data-i18n="removePrompt">
-              请输入 INGEST_TOKEN 以确认删除该节点记录：
+    <section id="deploy-panel" class="deploy-panel tool-sheet hud-frame" role="dialog" aria-modal="true" aria-label="接入新探针" data-i18n-aria-label="deployPanelAria" hidden>
+      <span class="hud-corner tl" aria-hidden="true"></span>
+      <span class="hud-corner tr" aria-hidden="true"></span>
+      <span class="hud-corner bl" aria-hidden="true"></span>
+      <span class="hud-corner br" aria-hidden="true"></span>
+      <div class="tool-sheet-chrome">
+        <div id="deploy-handle" class="sheet-handle" aria-hidden="true"><span></span></div>
+        <div class="section-bar">
+          <div class="section-title-group">
+            <span class="section-prefix mono">// 04_DEPLOY_PROBE</span>
+            <span class="section-name" data-i18n="deploySectionTitle">接入新探针 · 交互式命令生成器</span>
+          </div>
+          <button id="deploy-close-btn" class="btn btn-ghost btn-sm" type="button" data-i18n="collapseBtn">收起</button>
+        </div>
+      </div>
+      <div id="deploy-body" class="tool-sheet-body deploy-body">
+        <div class="deploy-form-grid">
+          <label class="deploy-field">
+            <span class="deploy-label mono" data-i18n="deployNameLabel">NODE_NAME // 节点名称</span>
+            <span class="input-tactical">
+              <input id="deploy-name" class="text-input" type="text" value="node-01" maxlength="64" placeholder="例如: hk-01" data-i18n-placeholder="deployNamePlaceholder" />
+              <span class="focus-blink" aria-hidden="true"></span>
             </span>
-            <div class="remove-controls">
-              <div class="input-tactical">
+          </label>
+          <label class="deploy-field">
+            <span class="deploy-label mono" data-i18n="deployGroupLabel">NODE_GROUP // 节点分组</span>
+            <span class="input-tactical">
+              <input id="deploy-group" class="text-input" type="text" value="default" maxlength="32" placeholder="例如: prod" data-i18n-placeholder="deployGroupPlaceholder" />
+              <span class="focus-blink" aria-hidden="true"></span>
+            </span>
+          </label>
+          <label class="deploy-field">
+            <span class="deploy-label mono" data-i18n="deployIntervalLabel">INTERVAL // 上报间隔</span>
+            <select id="deploy-interval" class="deploy-select mono">
+              <option value="5" selected data-i18n="deployInterval5">5 秒（默认，免费额度约 4-5 台）</option>
+              <option value="10" data-i18n="deployInterval10">10 秒（推荐，免费额度约 10 台）</option>
+              <option value="15" data-i18n="deployInterval15">15 秒（省额度，免费额度约 15+ 台）</option>
+              <option value="30" data-i18n="deployInterval30">30 秒（低频巡检，30+ 台）</option>
+            </select>
+          </label>
+          <label class="deploy-field">
+            <span class="deploy-label mono" data-i18n="deployPingModeLabel">PING_MODE // 延迟检测</span>
+            <select id="deploy-ping-mode" class="deploy-select mono">
+              <option value="default" selected data-i18n="deployPingDefault">默认五地（CN/HK/JP/US/EU）</option>
+              <option value="none" data-i18n="deployPingNone">关闭延迟探测（--ping none）</option>
+              <option value="custom" data-i18n="deployPingCustom">自定义探测目标</option>
+            </select>
+          </label>
+          <label id="deploy-ping-custom-wrap" class="deploy-field deploy-field-wide" hidden>
+            <span class="deploy-label mono" data-i18n="deployPingCustomLabel">PING_TARGETS // 自定义目标 (名称=IP或域名,逗号分隔)</span>
+            <span class="input-tactical">
+              <input id="deploy-ping-custom" class="text-input" type="text" placeholder="例如: 电信=114.114.114.114,Cloudflare=1.1.1.1" data-i18n-placeholder="deployPingCustomPlaceholder" />
+              <span class="focus-blink" aria-hidden="true"></span>
+            </span>
+          </label>
+          <div class="deploy-field deploy-field-wide">
+            <span class="deploy-label mono" data-i18n="deployTokenLabel">INGEST_TOKEN // 上报密钥（仅本地拼接，绝不上传或保存）</span>
+            <div class="deploy-field-inline">
+              <div class="input-tactical deploy-token-box">
                 <input
-                  id="ingest-token-input"
+                  id="deploy-token"
                   class="text-input"
                   type="password"
-                  placeholder="输入 INGEST_TOKEN"
-                  data-i18n-placeholder="removeTokenPlaceholder"
-                  required
+                  autocomplete="off"
+                  placeholder="留空则保留 &lt;your-ingest-token&gt; 占位符"
+                  data-i18n-placeholder="deployTokenPlaceholder"
                 />
                 <span class="focus-blink" aria-hidden="true"></span>
               </div>
-              <button class="btn btn-crisis btn-sm" type="submit" data-i18n="removeConfirmBtn">确认删除</button>
-              <button id="remove-cancel" class="btn btn-ghost btn-sm" type="button" data-i18n="cancelBtn">取消</button>
-            </div>
-          </form>
-
-          <div class="chart-range-bar">
-            <span class="chart-range-label mono" data-i18n="chartRangeLabel">TIME_WINDOW // 走势区间</span>
-            <div id="chart-range-tabs" class="chart-range-tabs" role="group" aria-label="图表时间区间" data-i18n-aria-label="chartRangeAria">
-              <button class="range-opt mono" type="button" data-range="5m" aria-pressed="true" data-i18n="range5m">5分钟</button>
-              <button class="range-opt mono" type="button" data-range="1h" aria-pressed="false" data-i18n="range1h">1小时</button>
-              <button class="range-opt mono" type="button" data-range="6h" aria-pressed="false" data-i18n="range6h">6小时</button>
-              <button class="range-opt mono" type="button" data-range="24h" aria-pressed="false" data-i18n="range24h">24小时</button>
+              <button id="deploy-token-toggle" class="btn btn-ghost btn-sm" type="button" data-i18n="tokenShow">显示</button>
             </div>
           </div>
+        </div>
+        <div class="deploy-checks">
+          <label class="deploy-check">
+            <input id="deploy-auto-update" type="checkbox" checked />
+            <span data-i18n="deployAutoUpdateLabel">启用探针后台自动更新（每 6 小时检查 Release + SHA-256 校验，默认开启）</span>
+          </label>
+          <label class="deploy-check">
+            <input id="deploy-cn-mirror" type="checkbox" />
+            <span data-i18n="deployCnMirrorLabel">中国大陆加速拉取（通过国内加速镜像拉取 install.sh，并启用国内镜像回退）</span>
+          </label>
+        </div>
+        <div id="deploy-mirror-wrap" class="deploy-form-grid deploy-mirror-grid" hidden>
+          <label class="deploy-field">
+            <span class="deploy-label mono" data-i18n="deployMirrorLabel">CN_MIRROR // 脚本加速镜像源</span>
+            <select id="deploy-mirror-select" class="deploy-select mono">
+              <option value="https://gh-proxy.com" selected data-i18n="deployMirrorDefaultOpt">gh-proxy.com（默认推荐）</option>
+              <option value="https://edgeone.gh-proxy.org">edgeone.gh-proxy.org</option>
+              <option value="https://gh-proxy.org">gh-proxy.org</option>
+              <option value="https://wget.la">wget.la</option>
+              <option value="custom" data-i18n="deployMirrorCustomOpt">自定义加速代理前缀</option>
+            </select>
+          </label>
+          <label id="deploy-mirror-custom-wrap" class="deploy-field" hidden>
+            <span class="deploy-label mono" data-i18n="deployMirrorCustomLabel">GH_PROXY // 自定义加速地址</span>
+            <span class="input-tactical">
+              <input
+                id="deploy-mirror-custom"
+                class="text-input"
+                type="text"
+                placeholder="例如: https://gh-proxy.com"
+                data-i18n-placeholder="deployMirrorCustomPlaceholder"
+              />
+              <span class="focus-blink" aria-hidden="true"></span>
+            </span>
+          </label>
+        </div>
+        <div class="snippet-box">
+          <div class="snippet-head">
+            <span class="mono" data-i18n="deploySnippetHead">POSIX SH // 复制到目标服务器终端执行</span>
+            <button id="copy-deploy-btn" class="btn btn-primary btn-sm" type="button" data-i18n="copyCmd">复制命令</button>
+          </div>
+          <pre id="deploy-snippet" class="snippet-code mono"></pre>
+        </div>
+        <div class="deploy-note mono" data-i18n="deploySecurityNote">
+          SECURITY_NOTE: 面板部署地址已自动匹配当前域名；令牌仅留在当前浏览器页面内存中。
+        </div>
+      </div>
+    </section>
 
-          <div class="charts-grid">
-            <div class="chart-panel">
-              <div class="chart-head">
-                <span class="chart-title"><span data-i18n="chartComputeTitle">CPU 与内存走势</span> <span class="mono">// COMPUTE_TREND</span></span>
-                <span class="chart-legend">
-                  <span class="legend-item"><i class="swatch swatch-cpu"></i><span data-i18n="chartLegendCpu">CPU</span></span>
-                  <span class="legend-item"><i class="swatch swatch-mem"></i><span data-i18n="chartLegendMem">内存</span></span>
-                </span>
-              </div>
-              <svg id="chart-compute" class="chart-svg" viewBox="0 0 420 140" preserveAspectRatio="none"></svg>
-            </div>
+    <div id="mobile-backdrop" class="mobile-backdrop" hidden aria-hidden="true"></div>
 
-            <div class="chart-panel">
-              <div class="chart-head">
-                <span class="chart-title"><span data-i18n="chartNetworkTitle">实时网络吞吐</span> <span class="mono">// NET_THROUGHPUT</span></span>
-                <span class="chart-legend">
-                  <span class="legend-item"><i class="swatch swatch-rx"></i><span data-i18n="chartLegendRx">入站 RX</span></span>
-                  <span class="legend-item"><i class="swatch swatch-tx"></i><span data-i18n="chartLegendTx">出站 TX</span></span>
-                </span>
-              </div>
-              <svg id="chart-network" class="chart-svg" viewBox="0 0 420 140" preserveAspectRatio="none"></svg>
-            </div>
+    <aside id="inspector" class="inspector hud-frame is-active" role="dialog" aria-modal="true" aria-label="节点详细档案" data-i18n-aria-label="inspectorAria" hidden>
+      <span class="hud-corner tl" aria-hidden="true"></span>
+      <span class="hud-corner tr" aria-hidden="true"></span>
+      <span class="hud-corner bl" aria-hidden="true"></span>
+      <span class="hud-corner br" aria-hidden="true"></span>
+      <div id="insp-scan" class="scan-sweep" aria-hidden="true"></div>
 
-            <div class="chart-panel">
-              <div class="chart-head">
-                <span class="chart-title"><span data-i18n="chartPingTitle">网络延迟走势</span> <span class="mono">// PING_LATENCY</span></span>
-                <span id="chart-ping-legend" class="chart-legend"></span>
-              </div>
-              <svg id="chart-ping" class="chart-svg" viewBox="0 0 420 140" preserveAspectRatio="none"></svg>
+      <div id="insp-chrome" class="inspector-chrome">
+        <div id="insp-handle" class="sheet-handle" aria-hidden="true"><span></span></div>
+        <div class="section-bar">
+          <div class="section-title-group">
+            <span class="section-prefix mono">// 02_NODE_ARCHIVE</span>
+            <span class="section-name" data-i18n="inspectorSectionTitle">节点详细档案</span>
+          </div>
+          <span class="section-meta mono">PRTS_INSPECT</span>
+        </div>
+
+        <div class="inspector-head">
+          <div class="inspector-ident">
+            <div class="inspector-title-row">
+              <span id="insp-dot" class="status-diamond"></span>
+              <h2 id="insp-name" class="inspector-title" data-i18n="inspectorDefaultName">节点</h2>
+              <span id="insp-group" class="group-tag mono">default</span>
             </div>
+            <div id="insp-sub" class="inspector-sub mono"></div>
+          </div>
+          <div class="inspector-head-actions">
+            <button
+              id="insp-prev"
+              class="btn btn-ghost btn-sm btn-icon mono"
+              type="button"
+              aria-label="上一个节点"
+              title="上一个节点"
+              data-i18n-aria-label="prevNodeBtn"
+              data-i18n-title="prevNodeBtn"
+            >
+              ‹
+            </button>
+            <button
+              id="insp-next"
+              class="btn btn-ghost btn-sm btn-icon mono"
+              type="button"
+              aria-label="下一个节点"
+              title="下一个节点"
+              data-i18n-aria-label="nextNodeBtn"
+              data-i18n-title="nextNodeBtn"
+            >
+              ›
+            </button>
+            <button id="insp-remove-toggle" class="btn btn-danger-ghost btn-sm" type="button" data-i18n="removeNodeBtn">
+              移除节点
+            </button>
+            <button
+              id="insp-close"
+              class="btn btn-ghost btn-sm"
+              type="button"
+              aria-label="关闭档案"
+              data-i18n="closeArchiveBtn"
+              data-i18n-aria-label="closeArchiveBtn"
+            >
+              关闭档案
+            </button>
+          </div>
+        </div>
+
+        <form id="remove-form" class="remove-confirm" hidden>
+          <span id="remove-error" class="remove-msg" data-i18n="removePrompt">
+            请输入 INGEST_TOKEN 以确认删除该节点记录：
+          </span>
+          <div class="remove-controls">
+            <div class="input-tactical">
+              <input
+                id="ingest-token-input"
+                class="text-input"
+                type="password"
+                placeholder="输入 INGEST_TOKEN"
+                data-i18n-placeholder="removeTokenPlaceholder"
+                required
+              />
+              <span class="focus-blink" aria-hidden="true"></span>
+            </div>
+            <button class="btn btn-crisis btn-sm" type="submit" data-i18n="removeConfirmBtn">确认删除</button>
+            <button id="remove-cancel" class="btn btn-ghost btn-sm" type="button" data-i18n="cancelBtn">取消</button>
+          </div>
+        </form>
+      </div>
+
+      <div id="insp-body" class="inspector-body">
+        <div class="chart-range-bar">
+          <span class="chart-range-label mono" data-i18n="chartRangeLabel">TIME_WINDOW // 走势区间</span>
+          <div id="chart-range-tabs" class="chart-range-tabs" role="group" aria-label="图表时间区间" data-i18n-aria-label="chartRangeAria">
+            <span class="seg-thumb" aria-hidden="true"></span>
+            <button class="range-opt mono" type="button" data-range="5m" aria-pressed="true" data-i18n="range5m">5分钟</button>
+            <button class="range-opt mono" type="button" data-range="1h" aria-pressed="false" data-i18n="range1h">1小时</button>
+            <button class="range-opt mono" type="button" data-range="6h" aria-pressed="false" data-i18n="range6h">6小时</button>
+            <button class="range-opt mono" type="button" data-range="24h" aria-pressed="false" data-i18n="range24h">24小时</button>
+          </div>
+        </div>
+
+        <div class="charts-grid">
+          <div id="chart-loading-pill" class="chart-loading-pill mono" hidden data-i18n="chartLoading">LOADING // 加载历史数据...</div>
+          <div id="chart-scrub-tooltip" class="chart-scrub-tooltip" hidden aria-hidden="true"></div>
+          <div class="chart-panel">
+            <div class="chart-head">
+              <span class="chart-title"><span data-i18n="chartComputeTitle">CPU 与内存走势</span> <span class="mono">// COMPUTE_TREND</span></span>
+              <span class="chart-legend">
+                <span class="legend-item"><i class="swatch swatch-cpu"></i><span data-i18n="chartLegendCpu">CPU</span></span>
+                <span class="legend-item"><i class="swatch swatch-mem"></i><span data-i18n="chartLegendMem">内存</span></span>
+              </span>
+            </div>
+            <svg id="chart-compute" class="chart-svg" viewBox="0 0 420 136"></svg>
           </div>
 
-          <dl id="insp-specs" class="specs-grid"></dl>
-        </aside>
-      </main>
-    </div>
+          <div class="chart-panel">
+            <div class="chart-head">
+              <span class="chart-title"><span data-i18n="chartNetworkTitle">实时网络吞吐</span> <span class="mono">// NET_THROUGHPUT</span></span>
+              <span class="chart-legend">
+                <span class="legend-item"><i class="swatch swatch-rx"></i><span data-i18n="chartLegendRx">入站 RX</span></span>
+                <span class="legend-item"><i class="swatch swatch-tx"></i><span data-i18n="chartLegendTx">出站 TX</span></span>
+              </span>
+            </div>
+            <svg id="chart-network" class="chart-svg" viewBox="0 0 420 136"></svg>
+          </div>
+
+          <div class="chart-panel">
+            <div class="chart-head">
+              <span class="chart-title"><span data-i18n="chartPingTitle">网络延迟走势</span> <span class="mono">// PING_LATENCY</span></span>
+              <span id="chart-ping-legend" class="chart-legend"></span>
+            </div>
+            <svg id="chart-ping" class="chart-svg" viewBox="0 0 420 136"></svg>
+          </div>
+        </div>
+
+        <dl id="insp-specs" class="specs-grid"></dl>
+      </div>
+    </aside>
 
     <script src="/app.js" defer></script>
   </body>
